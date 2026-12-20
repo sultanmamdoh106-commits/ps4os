@@ -73,7 +73,7 @@ pub fn pop_input() -> Option<u8> {
         if IN_TAIL == IN_HEAD {
             None
         } else {
-            let c = INPUT[IN_TRSNÂˆS—ÕRSH
+            let c = INPUT[IN_TPRSNÂˆS—ÕRSH
 S—ÕRS
 ÈJH	HS”UÔÒV‘NÂˆÛÛYJÊBˆBˆNÂˆÜNŽš\œWÜ™\ÝÜ™J›YÜÊNÂˆ‚ŸB‚‹ËËÈ›ØÚÈ[[Û™HÚ\˜XÝ\ˆ\œš]™\È
 Ù^X›Ø\™T”HÜˆÙ\šX[Ü
