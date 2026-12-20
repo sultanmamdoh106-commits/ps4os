@@ -57,7 +57,7 @@ PAYLOADS = {
     },
     "desktop": {
         "name": "ps4os_desktop.elf",
-        "parts": ["ps4os_desktop.elf.gz.001"],
+        "parts": ["ps4os_desktop.elf.gz.001", "ps4os_desktop.elf.gz.002"],
         "sha256": "eb98aac05215b78e163dbd91a33f3514351b0417e49e0b1fc3a0acfccb46b881",
     },
 }

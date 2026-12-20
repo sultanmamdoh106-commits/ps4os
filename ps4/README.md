@@ -27,7 +27,7 @@ ready to try.
   framebuffer via libSceVideoOut for ~10 seconds.
 - `ps4os_hello.elf.gz.001..003` — prebuilt payload 1 (gzip + base64 parts).
 - `ps4os_screen.elf.gz.001..004` — prebuilt payload 2 (gzip + base64 parts).
-- `ps4os_desktop.elf.gz.001` — prebuilt payload 3 (gzip + base64 part).
+- `ps4os_desktop.elf.gz.001..002` — prebuilt payload 3 (gzip + base64 parts).
 - `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends it.
 
 ## Quick send (Python 3 on the PC, or Termux on a phone)
@@ -73,6 +73,13 @@ done
 cat ps4os_screen.elf.gz.00* | base64 -d | gunzip > ps4os_screen.elf
 sha256sum ps4os_screen.elf
 # 9beab2dffc4c9429150eccdc6ad57adbe83f29c29e5ca40a3eed1ac7d7bc11e3
+
+for n in 001 002; do
+  curl -fsSLO "https://raw.githubusercontent.com/sultanmamdoh106-commits/ps4os/main/ps4/ps4os_desktop.elf.gz.$n"
+done
+cat ps4os_desktop.elf.gz.00* | base64 -d | gunzip > ps4os_desktop.elf
+sha256sum ps4os_desktop.elf
+# eb98aac05215b78e163dbd91a33f3514351b0417e49e0b1fc3a0acfccb46b881
 ```
 
 ## Build (only needed if you change the source)
