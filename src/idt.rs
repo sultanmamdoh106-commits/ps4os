@@ -3,6 +3,7 @@
 use crate::cpu;
 use crate::kprintln;
 use crate::keyboard;
+use crate::mouse;
 use crate::pic;
 use crate::pit;
 use crate::task;
@@ -114,6 +115,11 @@ pub extern "C" fn isr_handler(frame: *mut TrapFrame) -> u64 {
         33 => {
             keyboard::on_irq();
             pic::eoi(1);
+            frame as u64
+        }
+        44 => {
+            mouse::on_irq();
+            pic::eoi(12);
             frame as u64
         }
         34..=47 => {

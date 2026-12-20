@@ -23,8 +23,30 @@ impl fmt::Write for Writer {
     }
 }
 
+/// Where console output goes on screen (VGA text mode or the desktop terminal).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sink {
+    Text,
+    Terminal,
+}
+
+static mut SINK: Sink = Sink::Text;
+
+pub fn set_sink(s: Sink) {
+    let flags = cpu::irq_save_disable();
+    unsafe {
+        SINK = s;
+    }
+    cpu::irq_restore(flags);
+}
+
 fn put_byte(b: u8) {
-    vga::put_byte(b);
+    unsafe {
+        match SINK {
+            Sink::Text => vga::put_byte(b),
+            Sink::Terminal => crate::desktop::term_put(b),
+        }
+    }
     if b == b'\n' {
         serial::write_byte(b'\r');
     }
