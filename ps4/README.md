@@ -72,14 +72,14 @@ for n in 001 002 003 004; do
 done
 cat ps4os_screen.elf.gz.00* | base64 -d | gunzip > ps4os_screen.elf
 sha256sum ps4os_screen.elf
-# b0ba2b402e7f8f52d50b57a6d9f8fc15759ef0b7e3db88738eb8e41de9499058
+# edd7afbbc805d705d50ddcd704b964e6e68cbbfa37b1fdff3fc1ee7d0326f1da
 
 for n in 001 002; do
   curl -fsSLO "https://raw.githubusercontent.com/sultanmamdoh106-commits/ps4os/main/ps4/ps4os_desktop.elf.gz.$n"
 done
 cat ps4os_desktop.elf.gz.00* | base64 -d | gunzip > ps4os_desktop.elf
 sha256sum ps4os_desktop.elf
-# 0ed5e91cf066e3fdd8f4d728c7a00eb5d471a2da05695df2851e57357f9c6744
+# dfa7c20fa7947ba6240ccc4c399170ae7fc690e0aa2aa9c2420762979d5b82e9
 ```
 
 ## Build (only needed if you change the source)

@@ -68,6 +68,9 @@ static int32_t (*pVideoOutSetFlipRate)(int32_t, int32_t);
 static int32_t (*pVideoOutAddFlipEvent)(int, int32_t, void *);
 static int32_t (*pVideoOutGetResolutionStatus)(int32_t, video_out_res_t *);
 
+/* ---- libSceUserService (optional, used to obtain a valid userId) ---- */
+static int32_t (*pUserServiceGetInitialUser)(int32_t *);
+
 #define BUS_MAIN 0
 #define PIXEL_FORMAT_A8B8G8R8_SRGB 0x80002200u
 #define TILING_MODE_LINEAR 1u
@@ -413,6 +416,18 @@ static void notify(const char *message) {
 
 /* ---- video out setup (same as screen_test) ---- */
 
+static void resolve_userservice(void) {
+    static const char *paths[] = {
+        "/system/common/lib/libSceUserService.sprx",
+        "/system/priv/lib/libSceUserService.sprx",
+    };
+    void *lib = 0;
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]) && !lib; i++)
+        lib = dlopen(paths[i], RTLD_LAZY);
+    if (!lib) return;
+    pUserServiceGetInitialUser = dlsym(lib, "sceUserServiceGetInitialUser");
+}
+
 static int resolve_videoout(void) {
     static const char *paths[] = {
         "/system/common/lib/libSceVideoOut.sprx",
@@ -452,7 +467,13 @@ typedef struct {
 static int init_screen(screen_t *s) {
     memset(s, 0, sizeof(*s));
     s->handle = -1; s->equeue = -1; s->dmem = -1;
-    s->handle = pVideoOutOpen(-1, BUS_MAIN, 0, 0);
+    resolve_userservice();
+    int32_t userId = 0;
+    if (pUserServiceGetInitialUser) {
+        int r = pUserServiceGetInitialUser(&userId);
+        if (r != 0) userId = 0;
+    }
+    s->handle = pVideoOutOpen(userId, BUS_MAIN, 0, 0);
     if (s->handle < 0) s->handle = pVideoOutOpen(0, BUS_MAIN, 0, 0);
     if (s->handle < 0) {
         char msg[128]; snprintf(msg, sizeof(msg), "ps4os desktop: sceVideoOutOpen failed (0x%x)", (unsigned)s->handle);
