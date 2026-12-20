@@ -239,7 +239,7 @@ static int resolve_videoout(void) {
     }
 #define LOAD(name)                                                   \
     do {                                                             \
-        p##name = dlsym(lib, #name);                                 \
+        p##name = dlsym(lib, "sce" #name);                                 \
         if (!p##name) {                                              \
             notify("ps4os screen: missing symbol " #name);           \
             return -1;                                               \

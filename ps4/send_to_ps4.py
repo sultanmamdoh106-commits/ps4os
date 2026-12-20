@@ -53,12 +53,12 @@ PAYLOADS = {
         "name": "ps4os_screen.elf",
         "parts": ["ps4os_screen.elf.gz.001", "ps4os_screen.elf.gz.002",
                   "ps4os_screen.elf.gz.003", "ps4os_screen.elf.gz.004"],
-        "sha256": "9beab2dffc4c9429150eccdc6ad57adbe83f29c29e5ca40a3eed1ac7d7bc11e3",
+        "sha256": "b0ba2b402e7f8f52d50b57a6d9f8fc15759ef0b7e3db88738eb8e41de9499058",
     },
     "desktop": {
         "name": "ps4os_desktop.elf",
         "parts": ["ps4os_desktop.elf.gz.001", "ps4os_desktop.elf.gz.002"],
-        "sha256": "eb98aac05215b78e163dbd91a33f3514351b0417e49e0b1fc3a0acfccb46b881",
+        "sha256": "0ed5e91cf066e3fdd8f4d728c7a00eb5d471a2da05695df2851e57357f9c6744",
     },
 }
 ELLFDR_BIN = "https://github.com/ps4-payload-dev/elfldr/releases/download/v0.7/elfldr.bin"
@@ -148,7 +148,7 @@ def main():
         print("Done. The PS4 TV should now show the ps4os screen for ~10 s,")
         print("then return to the menu and show a notification.")
     else:
-        print("Done. Check the PS4 screen for the notification.")
+        print("Done. Check the PS4 screen for a notification.")
     return 0
 
 

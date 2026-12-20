@@ -422,7 +422,7 @@ static int resolve_videoout(void) {
     for (unsigned i = 0; i < sizeof(paths)/sizeof(paths[0]) && !lib; i++)
         lib = dlopen(paths[i], RTLD_LAZY);
     if (!lib) { notify("ps4os desktop: cannot open libSceVideoOut.sprx"); return -1; }
-#define LOAD(name) do { p##name = dlsym(lib, #name); if (!p##name) { notify("ps4os desktop: missing symbol " #name); return -1; } } while(0)
+#define LOAD(name) do { p##name = dlsym(lib, "sce" #name); if (!p##name) { notify("ps4os desktop: missing symbol sce" #name); return -1; } } while(0)
     LOAD(VideoOutOpen);
     LOAD(VideoOutClose);
     LOAD(VideoOutRegisterBuffers);
