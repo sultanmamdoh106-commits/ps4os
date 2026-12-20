@@ -12,7 +12,8 @@ the kernel port (framebuffer, USB, memory map) comes next.
 - PS4 (Slim: southbridge Baikal or Belize), firmware **9.00**, jailbroken.
 - GoldHEN running on the console.
 - An ELF loader on the console: **elfldr** (listens on TCP port 9021).
-  Start it from GoldHEN (ElfLoader/BinLoader) once per boot.
+  GoldHEN's own BinLoader (port 9090) takes `.bin` payloads, not this ELF.
+  Load `elfldr.bin` once per boot, or use GoldHEN's ELF loader if it has one.
 - A PC on the same network as the PS4.
 
 ## Files
@@ -24,8 +25,27 @@ the kernel port (framebuffer, USB, memory map) comes next.
   single file in git; it is stored as three base64 parts (see below).
 - `ps4os_hello.elf.gz.001`, `.002`, `.003` — the same prebuilt payload,
   gzip-compressed and split into three base64 text parts.
+- `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends it.
 
-## Get the prebuilt payload
+## Quick send (Python 3 on the PC)
+
+```bash
+# 1. Test the network and open ports.
+python3 send_to_ps4.py 192.168.100.10 --check
+
+# 2a. If 9021 is OPEN: send the payload.
+python3 send_to_ps4.py 192.168.100.10
+
+# 2b. If 9021 is closed (9090 OPEN): load elfldr.bin via GoldHEN BinLoader,
+#     then send the payload automatically.
+python3 send_to_ps4.py 192.168.100.10 --elfldr
+```
+
+`--check` prints the state of ports 9021 (elfldr), 9090 (BinLoader),
+2121 (FTP) and 3232 (klog). If all are closed, GoldHEN is not running or the
+IP is wrong.
+
+## Get the prebuilt payload manually
 
 Download the three parts from this repository (branch `main`) and rebuild the
 ELF (any Linux, macOS or WSL shell):
@@ -60,6 +80,18 @@ make -C ps4/hello_notify
 # -> ps4/ps4os_hello.elf
 ```
 
+## Load elfldr (once per PS4 boot)
+
+GoldHEN's BinLoader on port 9090 takes `.bin` files. Get `elfldr.bin` from
+`https://github.com/ps4-payload-dev/elfldr/releases/latest` and send it:
+
+```bash
+nc -q0 192.168.100.10 9090 < elfldr.bin
+```
+
+When elfldr starts, the PS4 shows a notification ("elfldr" / port 9021).
+After a reboot, load elfldr again.
+
 ## Send the payload to the PS4
 
 The console used for this test has the IP address **192.168.100.10**.
@@ -72,13 +104,7 @@ With elfldr running on the console (port 9021), from the PC:
 nc -q0 192.168.100.10 9021 < ps4/ps4os_hello.elf
 ```
 
-or with curl:
-
-```bash
-curl --data-binary @ps4/ps4os_hello.elf "http://192.168.100.10:9021/ps4os_hello.elf"
-```
-
-or with Python (any PC with Python 3):
+or with Python:
 
 ```python
 import socket
@@ -89,10 +115,6 @@ s.shutdown(socket.SHUT_WR)
 s.close()
 ```
 
-If elfldr is not running yet, send it to GoldHEN's payload loader first
-(GoldHEN -> Servers/Payloader settings; port 9090 for `.bin` payloads, or the
-ELF loader page), then send `ps4os_hello.elf` as above.
-
 ## Expected result
 
 A popup notification appears on the TV:
@@ -102,8 +124,15 @@ ps4os test payload
 Hello from ps4os on PS4 (firmware 9.00)!
 ```
 
-If nothing appears: make sure GoldHEN is active, elfldr is listening on 9021,
-and the PC and PS4 are on the same network.
+## If nothing appears
+
+1. Run `python3 send_to_ps4.py 192.168.100.10 --check`.
+   - Nothing is OPEN: GoldHEN is not running, or the PS4 IP is different.
+   - Only 9090 OPEN: elfldr is not loaded. Run `--elfldr` or load `elfldr.bin`.
+   - 9021 OPEN: elfldr is ready; check the PS4 notifications (top-left) for an
+     error from elfldr, and look at `/data/elfldr.log` if present.
+2. A sent payload that does not show a popup may have crashed in elfldr.
+   Try to send it again and watch the PS4 screen right away.
 
 ## Next steps
 
