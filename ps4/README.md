@@ -27,6 +27,7 @@ ready to try.
   framebuffer via libSceVideoOut for ~10 seconds.
 - `ps4os_hello.elf.gz.001..003` — prebuilt payload 1 (gzip + base64 parts).
 - `ps4os_screen.elf.gz.001..004` — prebuilt payload 2 (gzip + base64 parts).
+- `ps4os_desktop.elf.gz.001` — prebuilt payload 3 (gzip + base64 part).
 - `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends it.
 
 ## Quick send (Python 3 on the PC, or Termux on a phone)
@@ -40,6 +41,9 @@ python3 send_to_ps4.py 192.168.100.10
 
 # 2b. Send payload 2 (screen test, ~10 s image on the TV).
 python3 send_to_ps4.py 192.168.100.10 --screen
+
+# 2c. Send payload 3 (desktop: panel, icons, windows, cursor).
+python3 send_to_ps4.py 192.168.100.10 --desktop
 
 # 2c. If 9021 is closed (9090 OPEN): load elfldr.bin via GoldHEN BinLoader
 #     first, then send payload 1.
@@ -132,8 +136,6 @@ code (for example `sceVideoOutOpen failed (0x...)`).
 
 ## Next steps
 
-1. Confirm the screen test payload works on the console.
-2. Port the ps4os desktop drawing (title bar, windows, font, mouse cursor)
-   to this VideoOut framebuffer.
-3. Port input: USB keyboard/controller via xHCI (replacing PS/2).
-4. Boot the ps4os kernel itself as a payload via kexec (like ps4-linux-loader).
+1. Confirm the screen and desktop payloads work on the console.
+2. Port input: USB keyboard/controller via xHCI (replacing PS/2).
+3. Boot the ps4os kernel itself as a payload via kexec (like ps4-linux-loader).

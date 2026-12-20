@@ -3,8 +3,9 @@
 elfldr on a PS4 over TCP port 9021.
 
 Payloads:
-  hello   - step 1: shows a notification on the PS4 screen
-  screen  - step 2: draws a ps4os desktop image with libSceVideoOut for ~10 s
+  hello    - step 1: shows a notification on the PS4 screen
+  screen   - step 2: draws a ps4os desktop image with libSceVideoOut for ~10 s
+  desktop  - step 3: renders the ps4os desktop (panel, icons, windows, cursor)
 
 Usage:
   python3 send_to_ps4.py 192.168.100.10                 # send hello (port 9021)
@@ -27,6 +28,7 @@ import urllib.request
 IP = "192.168.100.10"
 LOAD_ELLFDR = False
 USE_SCREEN = False
+USE_DESKTOP = False
 CHECK = False
 for arg in sys.argv[1:]:
     if arg == "--check":
@@ -35,6 +37,8 @@ for arg in sys.argv[1:]:
         LOAD_ELLFDR = True
     elif arg == "--screen":
         USE_SCREEN = True
+    elif arg == "--desktop":
+        USE_DESKTOP = True
     else:
         IP = arg
 
@@ -50,6 +54,11 @@ PAYLOADS = {
         "parts": ["ps4os_screen.elf.gz.001", "ps4os_screen.elf.gz.002",
                   "ps4os_screen.elf.gz.003", "ps4os_screen.elf.gz.004"],
         "sha256": "9beab2dffc4c9429150eccdc6ad57adbe83f29c29e5ca40a3eed1ac7d7bc11e3",
+    },
+    "desktop": {
+        "name": "ps4os_desktop.elf",
+        "parts": ["ps4os_desktop.elf.gz.001"],
+        "sha256": "eb98aac05215b78e163dbd91a33f3514351b0417e49e0b1fc3a0acfccb46b881",
     },
 }
 ELLFDR_BIN = "https://github.com/ps4-payload-dev/elfldr/releases/download/v0.7/elfldr.bin"
@@ -121,12 +130,21 @@ def main():
         print("Waiting 15 s for elfldr to start (it shows a notification on the PS4)...")
         time.sleep(15)
 
-    elf, name = build_payload("screen" if USE_SCREEN else "hello")
+    if USE_DESKTOP:
+        key = "desktop"
+    elif USE_SCREEN:
+        key = "screen"
+    else:
+        key = "hello"
+    elf, name = build_payload(key)
     if not send(elf, PORTS["elfldr"], name):
         print("Hint: elfldr is probably not running. Load it with --elfldr,")
         print("or run --check to see which ports are open.")
         return 1
-    if USE_SCREEN:
+    if USE_DESKTOP:
+        print("Done. The PS4 TV should now show the ps4os desktop for ~10 s,")
+        print("then return to the menu and show a notification.")
+    elif USE_SCREEN:
         print("Done. The PS4 TV should now show the ps4os screen for ~10 s,")
         print("then return to the menu and show a notification.")
     else:
