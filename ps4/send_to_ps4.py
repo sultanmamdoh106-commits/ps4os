@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Download the ps4os test payload from GitHub, rebuild the ELF, and send it
-to elfldr on a PS4 over TCP port 9021.
+"""Download a ps4os payload from GitHub, rebuild the ELF, and send it to
+elfldr on a PS4 over TCP port 9021.
+
+Payloads:
+  hello   - step 1: shows a notification on the PS4 screen
+  screen  - step 2: draws a ps4os desktop image with libSceVideoOut for ~10 s
 
 Usage:
-  python3 send_to_ps4.py 192.168.100.10            # send the payload (port 9021)
-  python3 send_to_ps4.py 192.168.100.10 --check    # test which ports are open
-  python3 send_to_ps4.py 192.168.100.10 --elfldr   # load elfldr via GoldHEN (9090),
-                                                   # then send the payload (9021)
+  python3 send_to_ps4.py 192.168.100.10                 # send hello (port 9021)
+  python3 send_to_ps4.py 192.168.100.10 --screen        # send screen test
+  python3 send_to_ps4.py 192.168.100.10 --check         # test which ports are open
+  python3 send_to_ps4.py 192.168.100.10 --elfldr        # load elfldr via GoldHEN (9090),
+                                                        # then send hello (9021)
+  python3 send_to_ps4.py 192.168.100.10 --elfldr --screen
+                                                        # load elfldr, then send screen
 """
 
 import base64
@@ -18,16 +25,33 @@ import time
 import urllib.request
 
 IP = "192.168.100.10"
-MODE = "send"
+LOAD_ELLFDR = False
+USE_SCREEN = False
+CHECK = False
 for arg in sys.argv[1:]:
-    if arg in ("--check", "--elfldr"):
-        MODE = arg[2:]
+    if arg == "--check":
+        CHECK = True
+    elif arg == "--elfldr":
+        LOAD_ELLFDR = True
+    elif arg == "--screen":
+        USE_SCREEN = True
     else:
         IP = arg
 
 BASE = "https://raw.githubusercontent.com/sultanmamdoh106-commits/ps4os/main/ps4/"
-PARTS = ["ps4os_hello.elf.gz.001", "ps4os_hello.elf.gz.002", "ps4os_hello.elf.gz.003"]
-SHA256 = "54a2954006f14573f593f07afaf039b7c905463e4054a58ba51c0a3e95527afd"
+PAYLOADS = {
+    "hello": {
+        "name": "ps4os_hello.elf",
+        "parts": ["ps4os_hello.elf.gz.001", "ps4os_hello.elf.gz.002", "ps4os_hello.elf.gz.003"],
+        "sha256": "54a2954006f14573f593f07afaf039b7c905463e4054a58ba51c0a3e95527afd",
+    },
+    "screen": {
+        "name": "ps4os_screen.elf",
+        "parts": ["ps4os_screen.elf.gz.001", "ps4os_screen.elf.gz.002",
+                  "ps4os_screen.elf.gz.003", "ps4os_screen.elf.gz.004"],
+        "sha256": "9beab2dffc4c9429150eccdc6ad57adbe83f29c29e5ca40a3eed1ac7d7bc11e3",
+    },
+}
 ELLFDR_BIN = "https://github.com/ps4-payload-dev/elfldr/releases/download/v0.7/elfldr.bin"
 PORTS = {"elfldr": 9021, "GoldHEN BinLoader": 9090, "GoldHEN FTP": 2121, "GoldHEN klog": 3232}
 
@@ -47,15 +71,16 @@ def fetch(url, label):
         return r.read()
 
 
-def build_payload():
-    text = "".join(fetch(BASE + n, n).decode("utf-8").strip() for n in PARTS)
+def build_payload(key):
+    info = PAYLOADS[key]
+    text = "".join(fetch(BASE + n, n).decode("utf-8").strip() for n in info["parts"])
     elf = gzip.decompress(base64.b64decode(text))
     digest = hashlib.sha256(elf).hexdigest()
-    print("ELF size:", len(elf), "bytes")
+    print("ELF:", info["name"], len(elf), "bytes")
     print("SHA256:  ", digest)
-    if digest != SHA256:
+    if digest != info["sha256"]:
         sys.exit("SHA256 mismatch: download is corrupted")
-    return elf
+    return elf, info["name"]
 
 
 def send(data, port, label, wait=0):
@@ -77,7 +102,7 @@ def send(data, port, label, wait=0):
 
 
 def main():
-    if MODE == "check":
+    if CHECK:
         print(f"Checking {IP} ...")
         any_open = False
         for name, port in PORTS.items():
@@ -88,26 +113,24 @@ def main():
             print("No port is open. GoldHEN is not running, or the IP is wrong.")
         return 0
 
-    if MODE == "elfldr":
+    if LOAD_ELLFDR:
         elfldr = fetch(ELLFDR_BIN, "elfldr.bin")
         if not send(elfldr, PORTS["GoldHEN BinLoader"], "elfldr.bin"):
             print("Hint: enable GoldHEN BinLoader (port 9090) on the PS4 first.")
             return 1
         print("Waiting 15 s for elfldr to start (it shows a notification on the PS4)...")
         time.sleep(15)
-        elf = build_payload()
-        if not send(elf, PORTS["elfldr"], "ps4os_hello.elf"):
-            print("elfldr did not open port 9021. Check the PS4 screen (GoldHEN notifications).")
-            return 1
-        print("Done. Check the PS4 screen for the notification.")
-        return 0
 
-    elf = build_payload()
-    if not send(elf, PORTS["elfldr"], "ps4os_hello.elf"):
+    elf, name = build_payload("screen" if USE_SCREEN else "hello")
+    if not send(elf, PORTS["elfldr"], name):
         print("Hint: elfldr is probably not running. Load it with --elfldr,")
         print("or run --check to see which ports are open.")
         return 1
-    print("Done. Check the PS4 screen for the notification.")
+    if USE_SCREEN:
+        print("Done. The PS4 TV should now show the ps4os screen for ~10 s,")
+        print("then return to the menu and show a notification.")
+    else:
+        print("Done. Check the PS4 screen for the notification.")
     return 0
 
 
