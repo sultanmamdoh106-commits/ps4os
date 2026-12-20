@@ -1,7 +1,7 @@
 //! Interactive text shell with built-in commands (input from keyboard or COM1).
 
 use crate::memory::paging;
-use crate::{console, cpu, kprint, kprintln, memory, pit, ramfs, task, vga};
+use crate::{console, cpu, kprint, kprintln, memory, pit, ramfs, task};
 
 pub fn run() -> ! {
     kprintln!("Type 'help' to list commands.");
@@ -14,17 +14,22 @@ pub fn run() -> ! {
             continue;
         }
         let s = core::str::from_utf8(&line[..len]).unwrap_or("");
-        let s = s.trim();
-        if s.is_empty() {
-            continue;
-        }
-        let (cmd, rest) = split_first(s);
-        if cmd == "clear" {
-            vga::clear();
-            continue;
-        }
-        handle(cmd, rest, &mut cwd);
+        exec_line(s, &mut cwd);
     }
+}
+
+/// Run one shell command line. Used by the desktop terminal (and by `run`).
+pub fn exec_line(line: &str, cwd: &mut usize) {
+    let s = line.trim();
+    if s.is_empty() {
+        return;
+    }
+    let (cmd, rest) = split_first(s);
+    if cmd == "clear" {
+        crate::desktop::term_clear();
+        return;
+    }
+    handle(cmd, rest, cwd);
 }
 
 fn read_line(buf: &mut [u8]) -> usize {
