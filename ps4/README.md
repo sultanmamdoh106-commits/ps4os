@@ -20,7 +20,31 @@ the kernel port (framebuffer, USB, memory map) comes next.
 - `hello_notify/main.c` — payload source: sends a PS4 system notification
   (`sceKernelSendNotificationRequest`).
 - `hello_notify/Makefile` — build with ps4-payload-sdk.
-- `ps4os_hello.elf` — prebuilt payload (ready to send).
+- `ps4os_hello.elf` — prebuilt payload (ready to send). It is not stored as a
+  single file in git; it is stored as three base64 parts (see below).
+- `ps4os_hello.elf.gz.001`, `.002`, `.003` — the same prebuilt payload,
+  gzip-compressed and split into three base64 text parts.
+
+## Get the prebuilt payload
+
+Download the three parts from this repository (branch `main`) and rebuild the
+ELF (any Linux, macOS or WSL shell):
+
+```bash
+for n in 001 002 003; do
+  curl -fsSLO "https://raw.githubusercontent.com/sultanmamdoh106-commits/ps4os/main/ps4/ps4os_hello.elf.gz.$n"
+done
+cat ps4os_hello.elf.gz.00* | base64 -d | gunzip > ps4os_hello.elf
+```
+
+Check the result:
+
+```bash
+sha256sum ps4os_hello.elf
+# 54a2954006f14573f593f07afaf039b7c905463e4054a58ba51c0a3e95527afd  ps4os_hello.elf
+```
+
+The file is 73,656 bytes (ELF64 PIE).
 
 ## Build (only needed if you change the source)
 
@@ -38,18 +62,20 @@ make -C ps4/hello_notify
 
 ## Send the payload to the PS4
 
-Find the PS4 IP address: Settings -> Network -> View Connection Status.
+The console used for this test has the IP address **192.168.100.10**.
+Change it if your router gives the PS4 another address
+(Settings -> Network -> View Connection Status on the PS4).
 
 With elfldr running on the console (port 9021), from the PC:
 
 ```bash
-nc -q0 <PS4_IP> 9021 < ps4/ps4os_hello.elf
+nc -q0 192.168.100.10 9021 < ps4/ps4os_hello.elf
 ```
 
 or with curl:
 
 ```bash
-curl --data-binary @ps4/ps4os_hello.elf "http://<PS4_IP>:9021/ps4os_hello.elf"
+curl --data-binary @ps4/ps4os_hello.elf "http://192.168.100.10:9021/ps4os_hello.elf"
 ```
 
 or with Python (any PC with Python 3):
@@ -57,7 +83,7 @@ or with Python (any PC with Python 3):
 ```python
 import socket
 data = open("ps4os_hello.elf", "rb").read()
-s = socket.create_connection(("<PS4_IP>", 9021), timeout=10)
+s = socket.create_connection(("192.168.100.10", 9021), timeout=10)
 s.sendall(data)
 s.shutdown(socket.SHUT_WR)
 s.close()
