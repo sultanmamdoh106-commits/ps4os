@@ -115,7 +115,7 @@ pub fn create(parent: usize, name: &str, is_dir_flag: bool) -> Result<usize, &'s
         return Err("name too long");
     }
     if name.as_bytes().contains(&b'/') {
-        return Err("name contains '/'") ;
+        return Err("name contains '/'");
     }
     if !is_dir(parent) {
         return Err("not a directory");
