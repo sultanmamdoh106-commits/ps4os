@@ -34,7 +34,11 @@ ps4os/
 │   │   └── paging.rs     # 4-level paging, identity map 1 GiB, map/unmap/translate, memtest
 │   ├── task.rs           # preemptive round-robin scheduler (8 tasks, 16 KiB stacks)
 │   ├── ramfs.rs          # RamFS: hierarchical in-memory FS (32 nodes, 2 KiB/file)
-│   └── shell.rs          # interactive shell
+│   ├── shell.rs          # interactive shell (commands used by the desktop terminal)
+│   ├── gfx.rs            # VGA graphics mode 13h (320x200, 256 colors) + drawing primitives
+│   ├── font.rs           # 5x7 bitmap font (ASCII 32..126)
+│   ├── mouse.rs          # PS/2 mouse driver on IRQ12 (3-byte packets)
+│   └── desktop.rs        # graphical desktop: panel, icons, windows, cursor, terminal
 ├── tools/
 │   └── smoke_test.py     # automated QEMU test (serial + PS/2 keyboard + filesystem)
 └── build/                # generated: libps4os.a, boot.o, kernel.elf, kernel.bin
@@ -200,6 +204,34 @@ Files: `src/ramfs.rs`, filesystem commands in `src/shell.rs`.
   `touch empty`, `rm docs/note.txt`, `rm docs` (fails while not empty).
 - Data in RamFS is lost on reboot (by design, it is RAM-only).
 
+## Milestone 6 — Graphical desktop
+
+Files: `src/gfx.rs`, `src/font.rs`, `src/mouse.rs`, `src/desktop.rs`,
+redirected console output in `src/console.rs`, IRQ12 hook in `src/idt.rs`.
+
+After the boot messages, ps4os switches the VGA card to mode 13h
+(320x200, 256 colors) with a custom palette and shows a desktop:
+
+- Top panel: `ps4os desktop` and a clock (minutes:seconds from PIT ticks).
+- Four desktop icons on the left: **Terminal**, **Files**, **Tasks**, **About**.
+  Click an icon with the left mouse button to open its window.
+- Windows have a title bar, a red close button and a drop shadow. Click a window
+  to focus it, drag it by the title bar, close it with the red button.
+  Up to four windows can be open; the focused window is drawn on top.
+- **Terminal** runs the real ps4os shell inside the window: the console output
+  sink is redirected to the terminal buffer (`console::set_sink(Sink::Terminal)`),
+  and typed lines are executed with `shell::exec_line`. Output is still mirrored
+  to COM1, so the automated test drives the same shell over serial.
+- **Files** lists the RamFS root `/`, **Tasks** shows the scheduler tasks and
+  counters, **About** shows version, free memory and uptime.
+- PS/2 mouse: `mouse::init` enables the auxiliary port, writes controller
+  config `0x43` (IRQ1 + IRQ12, translation on), then sends `0xF6`/`0xF4` to the
+  mouse. IRQ12 (vector 44) assembles 3-byte packets into cursor position and
+  button state. A software arrow cursor is drawn on top of the frame.
+- Rendering uses a 64 KiB back buffer in `.bss`, copied to `0xA0000` with
+  `rep movsb`. The desktop loop blocks with `hlt` and redraws only on input,
+  window changes or once per second for the clock.
+
 ## Known limits / next ideas
 
 - Single CPU, ring 0 only (no user mode / syscalls yet).
@@ -207,3 +239,6 @@ Files: `src/ramfs.rs`, filesystem commands in `src/shell.rs`.
 - RamFS is fixed-size (32 nodes, 2 KiB per file), no permissions.
 - `rm` on a directory only removes empty directories; no recursive delete.
 - No disk driver / persistent filesystem yet (FAT on ATA would be next).
+- Desktop is 320x200 with 8x8 character cells and a 5x7 font; windows do not
+  resize, and text inside windows is clipped to the screen, not the window.
+- Keyboard shortcuts (Alt+Tab, etc.) and copy/paste are not implemented.
