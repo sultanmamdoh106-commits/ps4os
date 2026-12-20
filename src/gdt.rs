@@ -98,6 +98,6 @@ pub fn read_tr() -> u16 {
 #[allow(dead_code)]
 pub fn kernel_cs() -> u16 {
     let v: u16;
-    unsafe { asma!("mov {0:x}, cs", out(reg) v, options(nomem, nostack, preserves_flags)); }
+    unsafe { asm!("mov {0:x}, cs", out(reg) v, options(nomem, nostack, preserves_flags)); }
     v
 }
