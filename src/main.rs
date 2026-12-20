@@ -5,9 +5,13 @@
 
 mod console;
 mod cpu;
+mod desktop;
+mod font;
 mod gdt;
+mod gfx;
 mod idt;
 mod keyboard;
+mod mouse;
 mod memory;
 mod pic;
 mod pit;
@@ -54,7 +58,8 @@ pub extern "C" fn kmain(mb_info: u64) -> ! {
     kprintln!("[boot] interrupts enabled, boot complete.");
     kprintln!("");
 
-    shell::run();
+    desktop::init();
+    desktop::run();
 }
 
 #[panic_handler]
