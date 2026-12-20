@@ -136,7 +136,7 @@ Files: `src/gdt.rs`, `src/idt.rs`, `src/pic.rs`, `src/pit.rs`,
 - IDT: 256 entries, vectors 0–47 point to assembly stubs from
   `isr_stub_table`. Exceptions push a dummy error code when the CPU does not;
   the common stub saves all 15 GPRs, calls `isr_handler(TrapFrame*)`, restores
-  from the returned stack pointer and executes hiretq`.
+  from the returned stack pointer and executes `iretq`.
 - Exceptions print vector name, error code, RIP/CS/RFLAGS, registers and CR2
   (page fault) then halt.
 - PIC remapped: master 0x20, slave 0x28; IRQ0 and IRQ1 unmasked. PIT channel 0
