@@ -73,16 +73,27 @@ pub fn pop_input() -> Option<u8> {
         if IN_TAIL == IN_HEAD {
             None
         } else {
-            let c = INPUT[IN_TPRSNÂˆS—ÕRSH
-S—ÕRS
-ÈJH	HS”UÔÒV‘NÂˆÛÛYJÊBˆBˆNÂˆÜNŽš\œWÜ™\ÝÜ™J›YÜÊNÂˆ‚ŸB‚‹ËËÈ›ØÚÈ[[Û™HÚ\˜XÝ\ˆ\œš]™\È
-Ù^X›Ø\™T”HÜˆÙ\šX[Ü
-K‚œXˆ›ˆ™XYØÚ\Š
-HOˆNÂˆÛÜÂˆYˆ]ÛÛYJÊHHÜÚ[œ]
+            let c = INPUT[IN_TAIL];
+            IN_TAIL = (IN_TAIL + 1) % INPUT_SIZE;
+            Some(c)
+        }
+    };
+    cpu::irq_restore(flags);
+    r
+}
 
-HÂˆ™]\›ˆÎÂˆBˆYˆ]ÛÛYJÊHHÙ\šX[ŽžWÜ™XY
-
-HÂˆ™]\›ˆÎÂˆBˆ[œØY™HÂˆÜNŽš[\œ\×Ù[˜X›J
-NÂˆÜNŽš
-
-NÂˆBˆBŸB
+/// Block until one character arrives (keyboard IRQ or serial port).
+pub fn read_char() -> u8 {
+    loop {
+        if let Some(c) = pop_input() {
+            return c;
+        }
+        if let Some(c) = serial::try_read() {
+            return c;
+        }
+        unsafe {
+            cpu::interrupts_enable();
+            cpu::hlt();
+        }
+    }
+}
