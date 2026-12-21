@@ -53,12 +53,12 @@ PAYLOADS = {
         "name": "ps4os_screen.elf",
         "parts": ["ps4os_screen.elf.gz.001", "ps4os_screen.elf.gz.002",
                   "ps4os_screen.elf.gz.003", "ps4os_screen.elf.gz.004"],
-        "sha256": "edd7afbbc805d705d50ddcd704b964e6e68cbbfa37b1fdff3fc1ee7d0326f1da",
+        "sha256": "e85832f7fd58e2f77f557491c34477e9d06eba78b581c7b0365c528b1d1cb0aa",
     },
     "desktop": {
         "name": "ps4os_desktop.elf",
         "parts": ["ps4os_desktop.elf.gz.001", "ps4os_desktop.elf.gz.002"],
-        "sha256": "dfa7c20fa7947ba6240ccc4c399170ae7fc690e0aa2aa9c2420762979d5b82e9",
+        "sha256": "03c6bd0f4b7f7743787657e48f382f4f7d47bc3e2aa0abc80702718a01b7ca82",
     },
 }
 ELLFDR_BIN = "https://github.com/ps4-payload-dev/elfldr/releases/download/v0.7/elfldr.bin"
@@ -92,7 +92,7 @@ def build_payload(key):
     return elf, info["name"]
 
 
-def send(data, port, label, wait=0):
+def send(data, port, label, wait=0, read_output=False):
     """Connect and send. Retry for `wait` seconds if the port is not open yet."""
     deadline = time.time() + wait
     while True:
@@ -101,6 +101,22 @@ def send(data, port, label, wait=0):
             with socket.create_connection((IP, port), timeout=20) as sock:
                 sock.sendall(data)
                 sock.shutdown(socket.SHUT_WR)
+                if read_output:
+                    sock.settimeout(90)
+                    chunks = []
+                    try:
+                        while True:
+                            b = sock.recv(4096)
+                            if not b:
+                                break
+                            chunks.append(b)
+                    except socket.timeout:
+                        pass
+                    out = b"".join(chunks).decode("utf-8", "replace").strip()
+                    if out:
+                        print("--- PS4 output ---")
+                        print(out)
+                        print("--- end ---")
             print("Sent.")
             return True
         except OSError as e:
@@ -137,7 +153,7 @@ def main():
     else:
         key = "hello"
     elf, name = build_payload(key)
-    if not send(elf, PORTS["elfldr"], name):
+    if not send(elf, PORTS["elfldr"], name, read_output=True):
         print("Hint: elfldr is probably not running. Load it with --elfldr,")
         print("or run --check to see which ports are open.")
         return 1

@@ -8,6 +8,8 @@
 
 #include "font.h"
 
+#define LOG(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); fflush(stderr); } while (0)
+
 /* ---- kernel / VideoOut types ---- */
 
 typedef struct {
@@ -53,9 +55,10 @@ off_t sceKernelGetDirectMemorySize(void);
 int sceKernelAllocateDirectMemory(off_t, off_t, size_t, size_t, int, off_t *);
 int sceKernelMapDirectMemory(void **, size_t, int, int, off_t, size_t);
 int sceKernelReleaseDirectMemory(off_t, size_t);
-int sceKernelCreateEqueue(int *, const char *);
-int sceKernelDeleteEqueue(int);
-int sceKernelWaitEqueue(int, kernel_event_t *, int, int *, int *);
+typedef uint64_t SceKernelEqueue;
+int sceKernelCreateEqueue(SceKernelEqueue *, const char *);
+int sceKernelDeleteEqueue(SceKernelEqueue);
+int sceKernelWaitEqueue(SceKernelEqueue, kernel_event_t *, int, int *, uint32_t *);
 
 /* ---- libSceVideoOut (resolved at runtime) ---- */
 
@@ -65,7 +68,7 @@ static int32_t (*pVideoOutRegisterBuffers)(int32_t, int32_t, void *const *, int3
 static int32_t (*pVideoOutSubmitFlip)(int32_t, int32_t, uint32_t, int64_t);
 static void (*pVideoOutSetBufferAttribute)(video_out_attr_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 static int32_t (*pVideoOutSetFlipRate)(int32_t, int32_t);
-static int32_t (*pVideoOutAddFlipEvent)(int, int32_t, void *);
+static int32_t (*pVideoOutAddFlipEvent)(SceKernelEqueue, int32_t, void *);
 static int32_t (*pVideoOutGetResolutionStatus)(int32_t, video_out_res_t *);
 
 /* ---- libSceUserService (optional, used to obtain a valid userId) ---- */
@@ -456,7 +459,8 @@ static size_t align_up(size_t value, size_t alignment) {
 }
 
 typedef struct {
-    int handle, equeue;
+    int handle;
+    SceKernelEqueue equeue;
     off_t dmem;
     void *mapped;
     size_t mapped_size;
@@ -466,23 +470,35 @@ typedef struct {
 
 static int init_screen(screen_t *s) {
     memset(s, 0, sizeof(*s));
-    s->handle = -1; s->equeue = -1; s->dmem = -1;
-    resolve_userservice();
-    int32_t userId = 0;
-    if (pUserServiceGetInitialUser) {
-        int r = pUserServiceGetInitialUser(&userId);
-        if (r != 0) userId = 0;
+    s->handle = -1; s->equeue = 0; s->dmem = -1;
+    s->handle = pVideoOutOpen(0xFF, BUS_MAIN, 0, 0);
+    LOG("ps4os desktop: VideoOutOpen(0xff) -> 0x%x", (unsigned)s->handle);
+    if (s->handle < 0) {
+        s->handle = pVideoOutOpen(0, BUS_MAIN, 0, 0);
+        LOG("ps4os desktop: VideoOutOpen(0) -> 0x%x", (unsigned)s->handle);
     }
-    s->handle = pVideoOutOpen(userId, BUS_MAIN, 0, 0);
-    if (s->handle < 0) s->handle = pVideoOutOpen(0, BUS_MAIN, 0, 0);
+    if (s->handle < 0) {
+        resolve_userservice();
+        if (pUserServiceGetInitialUser) {
+            int32_t uid = 0;
+            int ur = pUserServiceGetInitialUser(&uid);
+            LOG("ps4os desktop: initial user -> 0x%x (uid=0x%x)", (unsigned)ur, (unsigned)uid);
+            if (ur == 0) {
+                s->handle = pVideoOutOpen(uid, BUS_MAIN, 0, 0);
+                LOG("ps4os desktop: VideoOutOpen(0x%x) -> 0x%x", (unsigned)uid, (unsigned)s->handle);
+            }
+        }
+    }
     if (s->handle < 0) {
         char msg[128]; snprintf(msg, sizeof(msg), "ps4os desktop: sceVideoOutOpen failed (0x%x)", (unsigned)s->handle);
+        LOG("ps4os desktop: %s", msg);
         notify(msg); return -1;
     }
     video_out_res_t res; memset(&res, 0, sizeof(res));
     if (pVideoOutGetResolutionStatus(s->handle, &res) == 0 && res.width && res.height) {
         s->width = res.width; s->height = res.height;
     } else { s->width = 1920; s->height = 1080; }
+    LOG("ps4os desktop: resolution %ux%u", s->width, s->height);
 
     size_t buffer_size = (size_t)s->width * s->height * BYTES_PER_PIXEL;
     size_t stride = align_up(buffer_size, DMEM_ALIGNMENT);
@@ -490,10 +506,12 @@ static int init_screen(screen_t *s) {
 
     int r = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), s->mapped_size,
                                           DMEM_ALIGNMENT, WC_GARLIC, &s->dmem);
+    LOG("ps4os desktop: AllocateDirectMemory -> 0x%x", (unsigned)r);
     if (r != 0) { char msg[128]; snprintf(msg, sizeof(msg), "ps4os desktop: AllocateDirectMemory failed (0x%x)", (unsigned)r); notify(msg); return -1; }
 
     int prot = PROT_CPU_READ | PROT_CPU_RW | PROT_GPU_READ;
     r = sceKernelMapDirectMemory(&s->mapped, s->mapped_size, prot, 0, s->dmem, DMEM_ALIGNMENT);
+    LOG("ps4os desktop: MapDirectMemory -> 0x%x", (unsigned)r);
     if (r != 0) { char msg[128]; snprintf(msg, sizeof(msg), "ps4os desktop: MapDirectMemory failed (0x%x)", (unsigned)r); notify(msg); return -1; }
 
     for (unsigned i = 0; i < BUFFER_COUNT; i++)
@@ -505,17 +523,20 @@ static int init_screen(screen_t *s) {
 
     void *addresses[BUFFER_COUNT] = {s->buffers[0], s->buffers[1]};
     r = pVideoOutRegisterBuffers(s->handle, 0, addresses, BUFFER_COUNT, &attr);
+    LOG("ps4os desktop: RegisterBuffers -> 0x%x", (unsigned)r);
     if (r < 0) { char msg[128]; snprintf(msg, sizeof(msg), "ps4os desktop: RegisterBuffers failed (0x%x)", (unsigned)r); notify(msg); return -1; }
 
     r = sceKernelCreateEqueue(&s->equeue, "ps4os flips");
+    LOG("ps4os desktop: CreateEqueue -> 0x%x (equeue=0x%llx)", (unsigned)r, (unsigned long long)s->equeue);
     if (r == 0) r = pVideoOutAddFlipEvent(s->equeue, s->handle, 0);
-    if (r != 0) s->equeue = -1;
+    LOG("ps4os desktop: AddFlipEvent -> 0x%x", (unsigned)r);
+    if (r != 0) s->equeue = 0;
     pVideoOutSetFlipRate(s->handle, FLIP_60HZ);
     return 0;
 }
 
 static void shutdown_screen(screen_t *s) {
-    if (s->equeue >= 0) sceKernelDeleteEqueue(s->equeue);
+    if (s->equeue) sceKernelDeleteEqueue(s->equeue);
     if (s->handle >= 0) pVideoOutClose(s->handle);
     if (s->dmem >= 0 && s->mapped_size) sceKernelReleaseDirectMemory(s->dmem, s->mapped_size);
 }
@@ -549,6 +570,9 @@ static void present(screen_t *s, int index) {
 }
 
 int main(void) {
+    setvbuf(stderr, NULL, _IONBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    LOG("ps4os desktop: start");
     /* init desktop state */
     term_reset();
     for (int i = 0; i < WIN_COUNT; i++) { WINS[i] = DEFAULT_WINS[i]; }
@@ -566,7 +590,7 @@ int main(void) {
     if (resolve_videoout() != 0) return 1;
 
     screen_t s;
-    if (init_screen(&s) != 0) { shutdown_screen(&s); return 1; }
+    if (init_screen(&s) != 0) { LOG("ps4os desktop: init failed"); shutdown_screen(&s); return 1; }
 
     draw_scene();
 
@@ -575,11 +599,14 @@ int main(void) {
         int index = frame % BUFFER_COUNT;
         present(&s, index);
         int r = pVideoOutSubmitFlip(s.handle, index, FLIP_VSYNC, frame);
+        if (frame < 3 || frame == total_frames - 1) {
+            LOG("ps4os desktop: SubmitFlip(frame=%d) -> 0x%x", frame, (unsigned)r);
+        }
         if (r != 0) {
             char msg[128]; snprintf(msg, sizeof(msg), "ps4os desktop: SubmitFlip failed (0x%x)", (unsigned)r);
             notify(msg); break;
         }
-        if (s.equeue >= 0) {
+        if (s.equeue) {
             kernel_event_t ev; int out = 0;
             if (sceKernelWaitEqueue(s.equeue, &ev, 1, &out, 0) != 0) s.equeue = -1;
         } else {
@@ -589,5 +616,6 @@ int main(void) {
 
     shutdown_screen(&s);
     notify("ps4os desktop test OK\nRendered ps4os desktop via VideoOut.");
+    LOG("ps4os desktop: done");
     return 0;
 }
