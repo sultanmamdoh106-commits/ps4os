@@ -140,27 +140,35 @@ complete ps4os system in one app. It boots to a desktop and stays on the TV
 until you close it (PS button -> Close Application). It does not exit by
 itself. The **ps4os** boot app starts it for you.
 
-What is inside (version 0.3.0):
+What is inside (version 0.4.0):
 - Full PS4 screen: the UI is drawn on a 640x360 frame and shown on the
   whole 1920x1080 screen (exact 3x scale, no black bars).
 - Boot screen: ps4os logo, boot log, progress bar.
-- Desktop: top panel (real clock HH:MM, FPS counter, hint), 5 icons, a
-  taskbar at the bottom. Dark blue dithered wallpaper.
+- Desktop: top panel (real clock HH:MM, FPS counter, hint), 8 icons in two
+  columns, a taskbar at the bottom. Dark blue dithered wallpaper with a
+  faint grid and a ps4os mark.
 - Taskbar: Start button on the left, a button for every open window
   (click: focus, click again: minimize, click when minimized: restore),
   RAM usage on the right.
 - Start menu: click **ps4os** on the taskbar (or press OPTIONS on the
   DualShock 4) to open it. Items: Terminal, Files, Tasks, Settings,
-  About ps4os.
+  About ps4os, Calculator, Clock, Snake.
 - Windows: move a window by holding X on its title bar and moving the
   stick. `+` maximizes and restores it. The bottom-right grip resizes it.
-  Red `x` closes it. O closes the window under the pointer.
+  Red `x` closes it. O closes the window under the pointer. Window content
+  is clipped to the window, so a small window never draws on the desktop.
 - Terminal: interactive shell with an in-RAM filesystem. Press Triangle
   (or click the Terminal) to open the on-screen keyboard: d-pad/stick moves,
   X types, O closes the keyboard, OK runs the command, SHIFT gives capitals.
   Commands: help clear echo date uptime info uname mem ticks version
   tasks spawn <name> kill <id> ls [path] cd <dir> pwd mkdir <dir>
-  touch <file> write <file> <text> cat <file> rm <name>.
+  touch <file> write <file> <text> cat <file> rm <name> whoami
+  open term|files|tasks|settings|about|calc|clock|snake.
+- Calculator: click the buttons; digits, decimal point, + - * /, C and =.
+- Clock: big local time, date, UTC offset, uptime, FPS.
+- Snake: click the game window (or press X) to start. D-pad turns the
+  snake. Eat the red food to grow; hitting a wall or yourself ends the
+  game. X restarts.
 - Files: browse the filesystem; click a folder to enter it, click a file to
   read it, click ".." to go up.
 - Tasks: live task list (desktop, terminal, files, workers), switches,

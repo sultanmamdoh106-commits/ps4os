@@ -46,7 +46,7 @@
 
 #include "font.h"
 
-#define VERSION_STR "0.3.0"
+#define VERSION_STR "0.4.0"
 
 #define LOGFILE "/data/ps4os.log"
 #define SETTINGS_FILE "/data/ps4os_settings.conf"
@@ -112,8 +112,10 @@ static void notify(const char *message) {
 #define TERM_BG 18
 #define TERM_FG 19
 #define SHADOW 20
+#define WP_ACC 21
+#define WP_LINE 22
 
-static const uint32_t PALETTE_RGB[21] = {
+static const uint32_t PALETTE_RGB[23] = {
     RGB(0, 0, 0),         /* 0 BLACK */
     RGB(244, 247, 252),   /* 1 WHITE */
     RGB(168, 180, 198),   /* 2 LGRAY */
@@ -135,6 +137,8 @@ static const uint32_t PALETTE_RGB[21] = {
     RGB(12, 16, 24),      /* 18 TERM_BG */
     RGB(160, 232, 168),   /* 19 TERM_FG */
     RGB(8, 12, 22),       /* 20 SHADOW */
+    RGB(22, 38, 64),      /* 21 WP_ACC */
+    RGB(11, 19, 36),      /* 22 WP_LINE */
 };
 
 /* ---- 640x360 frame (shown on the 1920x1080 PS4 screen at 3x) ---- */
@@ -146,17 +150,20 @@ static uint8_t BACK[W * H];
 
 static void clearbuf(uint8_t color) { memset(BACK, color, sizeof(BACK)); }
 
+/* drawing clip (window content area while a window draws) */
+static int CLIP_X0 = 0, CLIP_Y0 = 0, CLIP_X1 = W, CLIP_Y1 = H;
+
 static inline void pixel(int x, int y, uint8_t color) {
-    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    if (x < CLIP_X0 || y < CLIP_Y0 || x >= CLIP_X1 || y >= CLIP_Y1) return;
     BACK[y * W + x] = color;
 }
 
 static void fill_rect(int x, int y, int w, int h, uint8_t color) {
     if (w <= 0 || h <= 0) return;
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = x + w; if (x1 > W) x1 = W;
-    int y1 = y + h; if (y1 > H) y1 = H;
+    int x0 = x < CLIP_X0 ? CLIP_X0 : x;
+    int y0 = y < CLIP_Y0 ? CLIP_Y0 : y;
+    int x1 = x + w; if (x1 > CLIP_X1) x1 = CLIP_X1;
+    int y1 = y + h; if (y1 > CLIP_Y1) y1 = CLIP_Y1;
     if (x0 >= x1 || y0 >= y1) return;
     for (int yy = y0; yy < y1; yy++)
         for (int xx = x0; xx < x1; xx++)
@@ -652,6 +659,7 @@ static void term_input_clear(void) {
 
 /* forward */
 static void exec_line(const char *line);
+static void open_window(int k);
 
 static void term_input_enter(void) {
     TERM_LINE[TERM_LINE_LEN] = 0;
@@ -671,7 +679,7 @@ static void cmd_help(void) {
     term_puts("ls [path] cd <dir> pwd\n");
     term_puts("mkdir <dir> touch <file>\n");
     term_puts("write <file> <text> cat <file>\n");
-    term_puts("rm <name>\n");
+    term_puts("rm <name> open <app> whoami\n");
 }
 
 static void cmd_echo(const char *rest) {
@@ -945,6 +953,15 @@ static void exec_line(const char *line) {
     else if (strcmp(cmd, "rm") == 0) cmd_rm(rest);
     else if (strcmp(cmd, "cat") == 0) cmd_cat(rest);
     else if (strcmp(cmd, "write") == 0) cmd_write(rest);
+    else if (strcmp(cmd, "whoami") == 0) term_puts("ps4os user\n");
+    else if (strcmp(cmd, "open") == 0) {
+        static const char *names[8] = {"term", "files", "tasks", "settings", "about",
+                                       "calc", "clock", "snake"};
+        int k = -1;
+        for (int i = 0; i < 8; i++) if (strcmp(rest, names[i]) == 0) k = i;
+        if (k >= 0) { open_window(k); term_printf("opened %s\n", names[k]); }
+        else term_puts("usage: open term|files|tasks|settings|about|calc|clock|snake\n");
+    }
     else if (strcmp(cmd, "poweroff") == 0 || strcmp(cmd, "halt") == 0)
         term_puts("ps4os: use PS button -> Close Application\n");
     else term_printf("unknown command: '%s' (try 'help')\n", cmd);
@@ -961,17 +978,20 @@ static void exec_line(const char *line) {
 #define MENU_W 196
 #define MENU_HDR 24
 #define MENU_ITEM 22
-#define MENU_H (MENU_HDR + 5 * MENU_ITEM + 8)
+#define MENU_H (MENU_HDR + WIN_COUNT * MENU_ITEM + 8)
 #define MENU_Y (TASKBAR_Y - 2 - MENU_H)
 
 /* ---- window manager state ---- */
 
-#define WIN_COUNT 5
+#define WIN_COUNT 8
 #define K_TERM 0
 #define K_FILES 1
 #define K_TASKS 2
 #define K_SET 3
 #define K_ABOUT 4
+#define K_CALC 5
+#define K_CLOCK 6
+#define K_GAME 7
 
 typedef struct {
     int open, min, max;
@@ -990,15 +1010,21 @@ static const Win DEFAULT_WINS[WIN_COUNT] = {
     {0, 0, 0, 150, 58, 360, 220, 0, 0, 0, 0, "Tasks"},
     {0, 0, 0, 160, 64, 340, 200, 0, 0, 0, 0, "Settings"},
     {0, 0, 0, 180, 80, 320, 150, 0, 0, 0, 0, "About ps4os"},
+    {0, 0, 0, 170, 64, 240, 250, 0, 0, 0, 0, "Calculator"},
+    {0, 0, 0, 190, 74, 280, 170, 0, 0, 0, 0, "Clock"},
+    {0, 0, 0, 130, 52, 300, 240, 0, 0, 0, 0, "Snake"},
 };
 
-static const char *ICON_LABELS[5] = {"Terminal", "Files", "Tasks", "Settings", "About"};
-static const int ICON_POS[5][2] = {{22, 38}, {22, 96}, {22, 154}, {22, 212}, {22, 270}};
+static const char *ICON_LABELS[WIN_COUNT] = {"Terminal", "Files", "Tasks", "Settings", "About",
+                                               "Calculator", "Clock", "Snake"};
+static const int ICON_POS[WIN_COUNT][2] = {{22, 34}, {22, 92}, {22, 150}, {22, 208}, {22, 266},
+                                           {128, 34}, {128, 92}, {128, 150}};
 #define ICON_BOX 34
 
 /* start menu */
 static int START_OPEN = 0;
-static const char *START_LABELS[5] = {"Terminal", "Files", "Tasks", "Settings", "About ps4os"};
+static const char *START_LABELS[WIN_COUNT] = {"Terminal", "Files", "Tasks", "Settings", "About ps4os",
+                                             "Calculator", "Clock", "Snake"};
 
 /* mouse / drag */
 static int MOUSE_X = W / 2;
@@ -1011,6 +1037,137 @@ static int DRAG_OY = 0;
 /* files app state */
 static int FILE_CWD = 0;
 static int FILE_VIEW = -1;
+
+/* calculator app state */
+static char CALC_ENTRY[20] = "0";
+static double CALC_ACC = 0;
+static char CALC_OP = 0;
+static int CALC_FRESH = 1;
+static int CALC_ERR = 0;
+static const char CALC_KEYS[16] = {'7','8','9','/','4','5','6','*','1','2','3','-','C','0','.','+'};
+
+static void calc_reset(void) {
+    strcpy(CALC_ENTRY, "0");
+    CALC_ACC = 0;
+    CALC_OP = 0;
+    CALC_FRESH = 1;
+    CALC_ERR = 0;
+}
+
+static double calc_value(void) {
+    double v = 0;
+    sscanf(CALC_ENTRY, "%lf", &v);
+    return v;
+}
+
+static void calc_set(double v) { snprintf(CALC_ENTRY, sizeof(CALC_ENTRY), "%.8g", v); }
+
+static void calc_compute(void) {
+    double a = CALC_ACC, b = calc_value();
+    if (CALC_OP == '+') a += b;
+    else if (CALC_OP == '-') a -= b;
+    else if (CALC_OP == '*') a *= b;
+    else if (CALC_OP == '/') {
+        if (b == 0) { CALC_ERR = 1; strcpy(CALC_ENTRY, "error"); return; }
+        a /= b;
+    }
+    CALC_ACC = a;
+    calc_set(a);
+}
+
+static void calc_press(char key) {
+    if (CALC_ERR) {
+        if (key == 'C') calc_reset();
+        return;
+    }
+    if (key >= '0' && key <= '9') {
+        if (CALC_FRESH || strcmp(CALC_ENTRY, "0") == 0) {
+            CALC_ENTRY[0] = key;
+            CALC_ENTRY[1] = 0;
+        } else {
+            int n = (int)strlen(CALC_ENTRY);
+            if (n < (int)sizeof(CALC_ENTRY) - 1) { CALC_ENTRY[n] = key; CALC_ENTRY[n + 1] = 0; }
+        }
+        CALC_FRESH = 0;
+        return;
+    }
+    if (key == '.') {
+        if (CALC_FRESH) { strcpy(CALC_ENTRY, "0."); CALC_FRESH = 0; return; }
+        if (!strchr(CALC_ENTRY, '.')) {
+            int n = (int)strlen(CALC_ENTRY);
+            if (n < (int)sizeof(CALC_ENTRY) - 1) { CALC_ENTRY[n] = '.'; CALC_ENTRY[n + 1] = 0; }
+        }
+        return;
+    }
+    if (key == 'C') { calc_reset(); return; }
+    if (key == '+' || key == '-' || key == '*' || key == '/') {
+        if (CALC_OP && !CALC_FRESH) calc_compute();
+        else CALC_ACC = calc_value();
+        if (CALC_ERR) return;
+        CALC_OP = key;
+        CALC_FRESH = 1;
+        calc_set(CALC_ACC);
+        return;
+    }
+    if (key == '=') {
+        if (CALC_OP) { calc_compute(); CALC_OP = 0; CALC_FRESH = 1; }
+    }
+}
+
+/* snake game state */
+#define SNK_W 28
+#define SNK_H 14
+#define SNK_CELL 8
+static int SNK_BODY[SNK_W * SNK_H];
+static int SNK_LEN = 3, SNK_DIR = 1, SNK_FOOD = 0, SNK_SCORE = 0, SNK_STATE = 0;
+static unsigned SNK_RAND = 12345u;
+static int SNK_TICKS = 0;
+
+static unsigned snk_rand(void) {
+    SNK_RAND = SNK_RAND * 1103515245u + 12345u;
+    return (SNK_RAND >> 16) & 0x7fff;
+}
+
+static void snk_food(void) {
+    for (int t = 0; t < 600; t++) {
+        int c = (int)(snk_rand() % (SNK_W * SNK_H));
+        int hit = 0;
+        for (int i = 0; i < SNK_LEN; i++) if (SNK_BODY[i] == c) { hit = 1; break; }
+        if (!hit) { SNK_FOOD = c; return; }
+    }
+}
+
+static void snk_reset(void) {
+    SNK_RAND = (unsigned)rtc_now_ticks() ^ ((unsigned)g_frame_id * 2654435761u);
+    SNK_LEN = 3;
+    SNK_DIR = 1;
+    SNK_STATE = 0;
+    SNK_SCORE = 0;
+    SNK_TICKS = 0;
+    SNK_BODY[0] = 7 * SNK_W + 5;
+    SNK_BODY[1] = 7 * SNK_W + 4;
+    SNK_BODY[2] = 7 * SNK_W + 3;
+    snk_food();
+}
+
+static void snk_step(void) {
+    if (SNK_STATE != 1) return;
+    int hx = SNK_BODY[0] % SNK_W, hy = SNK_BODY[0] / SNK_W;
+    if (SNK_DIR == 0) hy--;
+    else if (SNK_DIR == 1) hx++;
+    else if (SNK_DIR == 2) hy++;
+    else hx--;
+    if (hx < 0 || hy < 0 || hx >= SNK_W || hy >= SNK_H) { SNK_STATE = 2; return; }
+    int ni = hy * SNK_W + hx;
+    for (int i = 0; i < SNK_LEN; i++) if (SNK_BODY[i] == ni) { SNK_STATE = 2; return; }
+    int grow = (ni == SNK_FOOD);
+    int newlen = SNK_LEN + (grow ? 1 : 0);
+    if (newlen > SNK_W * SNK_H) newlen = SNK_W * SNK_H;
+    for (int i = newlen - 1; i > 0; i--) SNK_BODY[i] = SNK_BODY[i - 1];
+    SNK_BODY[0] = ni;
+    SNK_LEN = newlen;
+    if (grow) { SNK_SCORE += 10; snk_food(); }
+}
 
 /* on-screen keyboard state */
 static int KB_OPEN = 0;
@@ -1183,7 +1340,7 @@ static int start_item_at(int mx, int my) {
     int y0 = MENU_Y + MENU_HDR + 4;
     if (my < y0) return -1;
     int i = (my - y0) / MENU_ITEM;
-    if (i < 0 || i >= 5) return -1;
+    if (i < 0 || i >= WIN_COUNT) return -1;
     return i;
 }
 
@@ -1198,7 +1355,7 @@ static void draw_start_menu(void) {
 
     int y0 = MENU_Y + MENU_HDR + 4;
     int hx = MOUSE_X + 5, hy = MOUSE_Y + 8;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < WIN_COUNT; i++) {
         int iy = y0 + i * MENU_ITEM;
         int hover = (hx >= MENU_X && hx < MENU_X + MENU_W && hy >= iy && hy < iy + MENU_ITEM && !KB_OPEN);
         if (hover) fill_rect(MENU_X + 4, iy, MENU_W - 8, MENU_ITEM - 2, PANEL_HI);
@@ -1213,6 +1370,29 @@ static void draw_icon(int ix, int iy, int kind, const char *label) {
         fill_rect(ix, iy, s, s, TERM_BG);
         rect(ix, iy, s, s, PANEL_HI);
         text(ix + 8, iy + 13, ">_", GREEN);
+    } else if (kind == K_CALC) {
+        fill_rect(ix, iy, s, s, PANEL);
+        rect(ix, iy, s, s, PANEL_HI);
+        fill_rect(ix + 6, iy + 6, 22, 8, TERM_BG);
+        fill_rect(ix + 6, iy + 18, 6, 6, ACCENT);
+        fill_rect(ix + 14, iy + 18, 6, 6, LGRAY);
+        fill_rect(ix + 22, iy + 18, 6, 6, LGRAY);
+        fill_rect(ix + 6, iy + 25, 6, 5, LGRAY);
+        fill_rect(ix + 14, iy + 25, 6, 5, LGRAY);
+        fill_rect(ix + 22, iy + 25, 6, 5, GOLD);
+    } else if (kind == K_CLOCK) {
+        fill_rect(ix, iy, s, s, PANEL);
+        rect(ix, iy, s, s, PANEL_HI);
+        rect(ix + 6, iy + 6, 22, 22, WHITE);
+        fill_rect(ix + 16, iy + 10, 2, 8, WHITE);
+        fill_rect(ix + 16, iy + 16, 7, 2, ACCENT);
+    } else if (kind == K_GAME) {
+        fill_rect(ix, iy, s, s, TERM_BG);
+        rect(ix, iy, s, s, GREEN);
+        fill_rect(ix + 6, iy + 16, 7, 7, GREEN);
+        fill_rect(ix + 13, iy + 16, 7, 7, GREEN);
+        fill_rect(ix + 20, iy + 9, 7, 7, ACCENT);
+        fill_rect(ix + 24, iy + 23, 4, 4, RED);
     } else if (kind == K_FILES) {
         fill_rect(ix + 6, iy + 7, 12, 5, GOLD);
         fill_rect(ix + 4, iy + 10, 26, 17, YELLOW);
@@ -1242,7 +1422,7 @@ static void draw_icon(int ix, int iy, int kind, const char *label) {
 }
 
 static void draw_icons(void) {
-    for (int k = 0; k < 5; k++) draw_icon(ICON_POS[k][0], ICON_POS[k][1], k, ICON_LABELS[k]);
+    for (int k = 0; k < WIN_COUNT; k++) draw_icon(ICON_POS[k][0], ICON_POS[k][1], k, ICON_LABELS[k]);
 }
 
 /* ---- drawing: window contents ---- */
@@ -1401,6 +1581,82 @@ static const char *icon_title(int k) {
     return WINS[k].title;
 }
 
+static void calc_geom(Win w, int *gx, int *gy, int *bw, int *bh) {
+    *gx = w.x + 6;
+    *gy = w.y + TITLEBAR_H + 30;
+    *bw = (w.w - 12 - 9) / 4;
+    *bh = 24;
+}
+
+static void draw_calc_win(Win w) {
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
+    int gx, gy, bw, bh;
+    calc_geom(w, &gx, &gy, &bw, &bh);
+    int dx = w.x + 6, dy = w.y + TITLEBAR_H + 6, dw = w.w - 12;
+    fill_rect(dx, dy, dw, 18, TERM_BG);
+    rect(dx, dy, dw, 18, INK);
+    int tw = text_width(CALC_ENTRY);
+    if (tw > dw - 8) tw = dw - 8;
+    text(dx + dw - 6 - tw, dy + 6, CALC_ENTRY, TERM_FG);
+    for (int i = 0; i < 16; i++) {
+        int r = i / 4, c = i % 4;
+        int bx = gx + c * (bw + 3), by = gy + r * (bh + 3);
+        char lab[2] = {CALC_KEYS[i], 0};
+        uint8_t col = (CALC_KEYS[i] == 'C') ? RED : (strchr("+-*/", CALC_KEYS[i]) ? TITLE : PANEL);
+        fill_rect(bx, by, bw, bh, col);
+        rect(bx, by, bw, bh, PANEL_HI);
+        text(bx + (bw - 6) / 2, by + 9, lab, WHITE);
+    }
+    int ey = gy + 4 * (bh + 3);
+    int ew = w.w - 12;
+    fill_rect(gx, ey, ew, 22, ACCENT);
+    rect(gx, ey, ew, 22, WHITE);
+    text(gx + (ew - 6) / 2, ey + 8, "=", WHITE);
+}
+
+static void draw_clock_win(Win w) {
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
+    if (!g_tick_ok) {
+        text_centered(w.x + w.w / 2, w.y + 60, "rtc unavailable", DGRAY);
+        return;
+    }
+    clock_update();
+    char big[8];
+    snprintf(big, sizeof(big), "%02d:%02d", g_hour, g_min);
+    int tw = 5 * 6 * 4;
+    text_scaled(w.x + (w.w - tw) / 2, w.y + TITLEBAR_H + 12, big, TITLE, 4);
+    char line[64];
+    snprintf(line, sizeof(line), "%04d-%02d-%02d  UTC%+d", g_year, g_mon, g_day, g_tz);
+    text_centered(w.x + w.w / 2, w.y + TITLEBAR_H + 58, line, INK);
+    unsigned long long up = rtc_uptime();
+    snprintf(line, sizeof(line), "uptime %02llu:%02llu:%02llu  sec %02d",
+             up / 3600, (up / 60) % 60, up % 60, g_sec);
+    text_centered(w.x + w.w / 2, w.y + TITLEBAR_H + 74, line, DGRAY);
+    snprintf(line, sizeof(line), "%d fps  frame %d", g_fps, g_frame_id);
+    text_centered(w.x + w.w / 2, w.y + TITLEBAR_H + 90, line, DGRAY);
+}
+
+static void draw_snake_win(Win w) {
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, TERM_BG);
+    int gw = SNK_W * SNK_CELL, gh = SNK_H * SNK_CELL;
+    int gx = w.x + (w.w - gw) / 2;
+    int gy = w.y + TITLEBAR_H + 22;
+    char line[48];
+    snprintf(line, sizeof(line), "score %d", SNK_SCORE);
+    text(w.x + 8, w.y + TITLEBAR_H + 7, line, TERM_FG);
+    const char *st = SNK_STATE == 0 ? "X start" : (SNK_STATE == 1 ? "playing" : "game over - X restarts");
+    text(w.x + w.w - 8 - text_width(st), w.y + TITLEBAR_H + 7, st, SNK_STATE == 2 ? RED : LGRAY);
+    rect(gx - 1, gy - 1, gw + 2, gh + 2, PANEL_HI);
+    fill_rect(gx, gy, gw, gh, SHADOW);
+    int fx = SNK_FOOD % SNK_W, fy = SNK_FOOD / SNK_W;
+    fill_rect(gx + fx * SNK_CELL + 1, gy + fy * SNK_CELL + 1, SNK_CELL - 2, SNK_CELL - 2, RED);
+    for (int i = SNK_LEN - 1; i >= 0; i--) {
+        int cx = SNK_BODY[i] % SNK_W, cy = SNK_BODY[i] / SNK_W;
+        fill_rect(gx + cx * SNK_CELL + 1, gy + cy * SNK_CELL + 1, SNK_CELL - 2, SNK_CELL - 2,
+                  i == 0 ? ACCENT : GREEN);
+    }
+}
+
 static void draw_window(int k) {
     Win w = WINS[k];
     const char *title = icon_title(k);
@@ -1421,11 +1677,16 @@ static void draw_window(int k) {
     rect(cxb, cyb, 14, 14, INK);
     text(cxb + 4, cyb + 4, "x", WHITE);
 
+    CLIP_X0 = w.x + 1; CLIP_Y0 = w.y + TITLEBAR_H; CLIP_X1 = w.x + w.w - 1; CLIP_Y1 = w.y + w.h - 1;
     if (k == K_TERM) draw_term_win(w);
     else if (k == K_FILES) draw_files_win(w);
     else if (k == K_TASKS) draw_tasks_win(w);
     else if (k == K_SET) draw_set_win(w);
+    else if (k == K_CALC) draw_calc_win(w);
+    else if (k == K_CLOCK) draw_clock_win(w);
+    else if (k == K_GAME) draw_snake_win(w);
     else draw_about_win(w);
+    CLIP_X0 = 0; CLIP_Y0 = 0; CLIP_X1 = W; CLIP_Y1 = H;
 
     /* resize grip */
     if (!w.max) {
@@ -1498,11 +1759,20 @@ static void draw_cursor(int mx, int my) {
 static void draw_wallpaper(void) {
     /* dark blue vertical dither: lighter at the top, darker at the bottom */
     for (int y = 0; y < H; y++) {
-        uint8_t c = (y * 3 / 2 < H) ? BG : BG2;
+        int v = (y * 8) / H;
         for (int x = 0; x < W; x++) {
-            BACK[y * W + x] = ((x ^ y) & 1) ? (uint8_t)(c == BG ? BG2 : BG) : c;
+            int d = ((x + y) & 3) * 2;
+            BACK[y * W + x] = (v > d) ? BG2 : BG;
         }
     }
+    /* faint grid */
+    for (int x = 0; x < W; x += 32)
+        for (int y = 0; y < H; y += 2) BACK[y * W + x] = WP_LINE;
+    for (int y = 0; y < H; y += 32)
+        for (int x = 0; x < W; x++) BACK[y * W + x] = WP_LINE;
+    /* faint ps4os mark in the middle */
+    text_scaled((W - 5 * 6 * 5) / 2, 110, "ps4os", WP_ACC, 5);
+    text_scaled((W - 6 * 6 * 2) / 2, 162, "SYSTEM", WP_ACC, 2);
 }
 
 static void draw_scene(void) {
@@ -1579,6 +1849,7 @@ static void open_window(int k) {
             FILE_CWD = 0;
             FILE_VIEW = -1;
         }
+        if (k == K_GAME) snk_reset();
     }
     WINS[k].min = 0;
     bring_to_front(k);
@@ -1629,6 +1900,19 @@ static void settings_click(int mx, int my) {
         clock_update();
     } else g_show_fps = !g_show_fps;
     settings_save();
+}
+
+static void calc_click(int mx, int my) {
+    Win w = WINS[K_CALC];
+    int gx, gy, bw, bh;
+    calc_geom(w, &gx, &gy, &bw, &bh);
+    for (int i = 0; i < 16; i++) {
+        int r = i / 4, c = i % 4;
+        int bx = gx + c * (bw + 3), by = gy + r * (bh + 3);
+        if (mx >= bx && mx < bx + bw && my >= by && my < by + bh) { calc_press(CALC_KEYS[i]); return; }
+    }
+    int ey = gy + 4 * (bh + 3);
+    if (mx >= gx && mx < gx + w.w - 12 && my >= ey && my < ey + 22) calc_press('=');
 }
 
 static void taskbar_click(int mx, int my) {
@@ -1731,10 +2015,12 @@ static void press_at(int mx, int my) {
         }
         if (k == K_FILES) files_click(k, mx, my);
         else if (k == K_SET) settings_click(mx, my);
+        else if (k == K_CALC) calc_click(mx, my);
+        else if (k == K_GAME) { if (SNK_STATE != 1) { snk_reset(); SNK_STATE = 1; } }
         else if (k == K_TERM) kb_open();
         return;
     }
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < WIN_COUNT; i++) {
         int ix = ICON_POS[i][0], iy = ICON_POS[i][1];
         if (mx >= ix && mx < ix + ICON_BOX && my >= iy && my < iy + ICON_BOX + 14) {
             open_window(i);
@@ -2017,6 +2303,16 @@ static void handle_pad(int pad, uint32_t *prev_buttons) {
         return;
     }
 
+    {
+        /* snake: D-pad turns the snake, X starts it (handled as a click below) */
+        if (FOCUS == K_GAME && WINS[K_GAME].open && !WINS[K_GAME].min) {
+            if (newly & ORBIS_PAD_BUTTON_UP) { if (SNK_DIR != 2) SNK_DIR = 0; }
+            if (newly & ORBIS_PAD_BUTTON_RIGHT) { if (SNK_DIR != 3) SNK_DIR = 1; }
+            if (newly & ORBIS_PAD_BUTTON_DOWN) { if (SNK_DIR != 0) SNK_DIR = 2; }
+            if (newly & ORBIS_PAD_BUTTON_LEFT) { if (SNK_DIR != 1) SNK_DIR = 3; }
+            buttons &= ~(ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT);
+        }
+    }
     move_pointer(pd.leftStick.x, pd.leftStick.y, buttons);
     int mx = MOUSE_X + 10, my = MOUSE_Y + 16;
     if (newly & ORBIS_PAD_BUTTON_CROSS) press_at(mx, my);
@@ -2048,6 +2344,8 @@ int main(void) {
     settings_load();
     tasks_init();
     rfs_seed();
+    calc_reset();
+    snk_reset();
     term_reset();
     {
         const char *w = "ps4os " VERSION_STR " ready. Type 'help'.";
@@ -2126,6 +2424,9 @@ int main(void) {
         handle_pad(pad, &prev_buttons);
 
         tasks_tick();
+        if (WINS[K_GAME].open && !WINS[K_GAME].min && SNK_STATE == 1) {
+            if (++SNK_TICKS >= 10) { SNK_TICKS = 0; snk_step(); }
+        }
         draw_scene();
 
         /* bounding box of changed pixels */
