@@ -123,7 +123,7 @@ DESKTOP_APP = {
 SYSTEM_APP = {
     "name": "ps4os_system.pkg",
     "url": BASE + "ps4os_system.pkg",
-    "sha256": "e71f091ca98ee8a10c3ea3ae106d43fc5af5f8bbf468aef5044e81662466f434",
+    "sha256": "877e037b563177feabf0f8e892ec459c04c83e09c360ccbc4b6b7e3208ade838",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_system.pkg",
     "title": "ps4os System",
@@ -304,9 +304,11 @@ def main():
             print()
             print("ps4os controls (DualShock 4):")
             print("  left stick / d-pad : move the pointer")
-            print("  X                  : click (icon, window, file, setting)")
+            print("  X                  : click; hold on a title bar to move a window")
+            print("                        or on the corner grip to resize it")
             print("  O                  : close the window under the pointer")
             print("  Triangle           : open the on-screen keyboard (Terminal)")
+            print("  OPTIONS            : open / close the Start menu")
             print("  on keyboard        : d-pad / stick move, X type, O close")
         return 0
 

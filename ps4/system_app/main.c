@@ -3,21 +3,28 @@
  *
  * This is the whole ps4os system as one app:
  *   - boot screen with logo, boot log and progress bar
- *   - desktop: top panel (clock, FPS), icons, status bar
- *   - window manager: open / focus / close windows
+ *   - desktop: top panel (clock, FPS), icons, taskbar
+ *   - Start menu: Terminal, Files, Tasks, Settings, About
+ *   - window manager: open / focus / minimize / move / maximize / resize /
+ *     close windows
  *   - Terminal: interactive shell on an in-RAM filesystem, typed with an
  *     on-screen keyboard (DualShock 4)
  *   - Files: browse the filesystem, open directories and files
  *   - Tasks: live task list (desktop, terminal, files, workers)
- *   - Settings: cursor speed, clock UTC offset, FPS display
+ *   - Settings: cursor speed, clock UTC offset, FPS display. Saved in
+ *     /data/ps4os_settings.conf.
  *   - About
+ *
+ * The UI is drawn on a 640x360 frame and shown on the full PS4 screen
+ * (1920x1080, exact 3x scale, no black bars).
  *
  * It stays on the TV until the user closes it (PS button -> Close
  * Application). It never exits by itself.
  *
  * Only proven calls are used: VideoOut, Pad, UserService, SystemService,
- * kernel sleep, stdio for the log file and sceRtcGetCurrentTick for time.
- * libc time()/opendir()/readdir() are not used (the previous build crashed).
+ * kernel sleep, stdio for the log and settings files and sceRtcGetCurrentTick
+ * for time. libc time()/opendir()/readdir() are not used (an earlier build
+ * with them crashed).
  */
 
 #include <stdarg.h>
@@ -39,7 +46,10 @@
 
 #include "font.h"
 
+#define VERSION_STR "0.3.0"
+
 #define LOGFILE "/data/ps4os.log"
+#define SETTINGS_FILE "/data/ps4os_settings.conf"
 static FILE *g_log;
 
 static void log_open(void) { g_log = fopen(LOGFILE, "w"); }
@@ -77,10 +87,9 @@ static void notify(const char *message) {
 #define WC_GARLIC 3
 #define PROT_CPU_RW_GPU_RW 0x33
 
-/* ---- palette ---- */
+/* ---- palette (8-bit RGB) ---- */
 
 #define RGB(r,g,b) ((uint32_t)(r) | ((uint32_t)(g) << 8) | ((uint32_t)(b) << 16) | 0xff000000u)
-#define V6(v) (((v) * 255 + 31) / 63)
 
 #define BLACK 0
 #define WHITE 1
@@ -105,33 +114,33 @@ static void notify(const char *message) {
 #define SHADOW 20
 
 static const uint32_t PALETTE_RGB[21] = {
-    RGB(V6(0),V6(0),V6(0)),       /* 0 BLACK */
-    RGB(V6(63),V6(63),V6(63)),    /* 1 WHITE */
-    RGB(V6(48),V6(52),V6(56)),    /* 2 LGRAY */
-    RGB(V6(24),V6(28),V6(36)),    /* 3 DGRAY */
-    RGB(V6(10),V6(22),V6(44)),    /* 4 BG */
-    RGB(V6(4),V6(12),V6(28)),     /* 5 BG2 */
-    RGB(V6(20),V6(32),V6(52)),    /* 6 PANEL */
-    RGB(V6(46),V6(62),V6(86)),    /* 7 PANEL_HI */
-    RGB(V6(60),V6(60),V6(56)),    /* 8 WIN */
-    RGB(V6(16),V6(44),V6(60)),    /* 9 TITLE */
-    RGB(V6(34),V6(42),V6(52)),    /* 10 TITLE_OFF */
-    RGB(V6(58),V6(18),V6(18)),    /* 11 RED */
-    RGB(V6(6),V6(10),V6(16)),     /* 12 INK */
-    RGB(V6(20),V6(58),V6(60)),    /* 13 ACCENT */
-    RGB(V6(28),V6(58),V6(28)),    /* 14 GREEN */
-    RGB(V6(60),V6(54),V6(18)),    /* 15 YELLOW */
-    RGB(V6(24),V6(56),V6(60)),    /* 16 CYAN */
-    RGB(V6(52),V6(40),V6(12)),    /* 17 GOLD */
-    RGB(V6(4),V6(6),V6(10)),      /* 18 TERM_BG */
-    RGB(V6(40),V6(58),V6(36)),    /* 19 TERM_FG */
-    RGB(V6(22),V6(26),V6(34)),    /* 20 SHADOW */
+    RGB(0, 0, 0),         /* 0 BLACK */
+    RGB(244, 247, 252),   /* 1 WHITE */
+    RGB(168, 180, 198),   /* 2 LGRAY */
+    RGB(98, 110, 128),    /* 3 DGRAY */
+    RGB(14, 24, 44),      /* 4 BG */
+    RGB(7, 12, 24),       /* 5 BG2 */
+    RGB(24, 36, 58),      /* 6 PANEL */
+    RGB(52, 72, 104),     /* 7 PANEL_HI */
+    RGB(238, 240, 246),   /* 8 WIN */
+    RGB(22, 86, 132),     /* 9 TITLE */
+    RGB(66, 78, 96),      /* 10 TITLE_OFF */
+    RGB(214, 62, 62),     /* 11 RED */
+    RGB(26, 30, 42),      /* 12 INK */
+    RGB(34, 164, 208),    /* 13 ACCENT */
+    RGB(84, 196, 96),     /* 14 GREEN */
+    RGB(246, 206, 78),    /* 15 YELLOW */
+    RGB(86, 208, 232),    /* 16 CYAN */
+    RGB(230, 178, 64),    /* 17 GOLD */
+    RGB(12, 16, 24),      /* 18 TERM_BG */
+    RGB(160, 232, 168),   /* 19 TERM_FG */
+    RGB(8, 12, 22),       /* 20 SHADOW */
 };
 
-/* ---- 320x200 back buffer ---- */
+/* ---- 640x360 frame (shown on the 1920x1080 PS4 screen at 3x) ---- */
 
-#define W 320
-#define H 200
+#define W 640
+#define H 360
 
 static uint8_t BACK[W * H];
 
@@ -189,6 +198,12 @@ static int text_width(const char *s) {
 
 static void text_centered(int cx, int y, const char *s, uint8_t color) {
     text(cx - text_width(s) / 2, y, s, color);
+}
+
+/* text that fits in maxw pixels (cuts long titles) */
+static void text_clip(int x, int y, const char *s, int maxw, uint8_t color) {
+    int n = maxw / 6;
+    for (int i = 0; s[i] && i < n - 1; i++) put_char(x + i * 6, y, (unsigned char)s[i], color);
 }
 
 static void text_scaled(int x, int y, const char *s, uint8_t color, int scale) {
@@ -262,6 +277,40 @@ static unsigned long long rtc_uptime(void) {
     uint64_t now = rtc_now_ticks();
     if (now < g_tick_start) return 0;
     return (now - g_tick_start) / 1000000ULL;
+}
+
+/* ---- settings file (/data/ps4os_settings.conf) ---- */
+
+static void settings_save(void) {
+    FILE *f = fopen(SETTINGS_FILE, "w");
+    if (!f) return;
+    fprintf(f, "cursor_speed=%d\n", g_cursor_speed);
+    fprintf(f, "tz=%d\n", g_tz);
+    fprintf(f, "show_fps=%d\n", g_show_fps);
+    fclose(f);
+}
+
+static void settings_load(void) {
+    FILE *f = fopen(SETTINGS_FILE, "r");
+    if (!f) return;
+    char line[64];
+    int values = 0;
+    while (fgets(line, sizeof(line), f)) {
+        int v;
+        if (sscanf(line, "cursor_speed=%d", &v) == 1 && v >= 0 && v <= 2) {
+            g_cursor_speed = v;
+            values++;
+        } else if (sscanf(line, "tz=%d", &v) == 1 && v >= -12 && v <= 12) {
+            g_tz = v;
+            values++;
+        } else if (sscanf(line, "show_fps=%d", &v) == 1) {
+            g_show_fps = v ? 1 : 0;
+            values++;
+        }
+    }
+    fclose(f);
+    log_line("settings loaded (%d values): speed=%d tz=%d show_fps=%d",
+             values, g_cursor_speed, g_tz, g_show_fps);
 }
 
 /* ---- RamFS: in-memory filesystem (32 nodes, 24-char names, 2 KiB files) ---- */
@@ -436,14 +485,14 @@ static void rfs_seed(void) {
     int readme = rfs_create(home, "readme.txt", 0, &err);
     int ver = rfs_create(etc, "version", 0, &err);
     if (readme >= 0) {
-        const char *t = "Welcome to ps4os.\nThis filesystem lives in RAM.\nTry: write notes.txt hello\n";
+        const char *t = "Welcome to ps4os " VERSION_STR ".\nThis filesystem lives in RAM.\nTry: write notes.txt hello\n";
         int l = (int)strlen(t);
         if (l > RFS_DATA) l = RFS_DATA;
         memcpy(RFS_BUF[readme], t, l);
         RFS[readme].len = l;
     }
     if (ver >= 0) {
-        const char *t = "ps4os 0.2.0\n";
+        const char *t = "ps4os " VERSION_STR "\n";
         int l = (int)strlen(t);
         memcpy(RFS_BUF[ver], t, l);
         RFS[ver].len = l;
@@ -516,14 +565,15 @@ static const char *task_state_name(int st) {
 
 /* ---- terminal ---- */
 
-#define TERM_COLS 41
-#define TERM_LINES 96
+#define TERM_COLS 72
+#define TERM_LINES 120
+#define TERM_LINE_H 10
 static char TERM[TERM_LINES][TERM_COLS];
 static int TERM_ROW = 0, TERM_COL = 0;
 static char TERM_LINE[TERM_COLS + 1];
 static int TERM_LINE_LEN = 0;
 static int TERM_CWD = 0;
-static int TERM_INPUT_MAX = 32;
+static int TERM_INPUT_MAX = TERM_COLS - 2;
 
 static void term_reset(void) {
     for (int r = 0; r < TERM_LINES; r++)
@@ -652,9 +702,10 @@ static void cmd_uptime(void) {
 static int g_vw = 1920, g_vh = 1080;
 
 static void cmd_info(void) {
-    term_puts("ps4os 0.2.0 - PS4 system\n");
+    term_puts("ps4os " VERSION_STR " - PS4 system\n");
     term_puts("cpu: x86_64 (PS4 Slim)\n");
     term_printf("video: %dx%d RGBA, 2 buffers\n", g_vw, g_vh);
+    term_printf("ui: %dx%d frame, full screen\n", W, H);
     term_printf("ramfs: %d/%d nodes\n", RFS_USED, RFS_NODES);
     term_puts("input: DualShock 4 (scePad)\n");
     {
@@ -669,11 +720,11 @@ static void cmd_mem(void) {
     term_puts("memory\n");
     term_printf("ramfs nodes: %d/%d, data 64 KiB\n", RFS_USED, RFS_NODES);
     term_printf("videoout: %llu MiB direct\n", vb / (1024ULL * 1024ULL));
-    term_puts("frame buffer: 320x200 8bpp\n");
+    term_printf("frame buffer: %dx%d 8bpp\n", W, H);
 }
 
 static void cmd_version(void) {
-    term_puts("ps4os 0.2.0 (build 2026-12)\n");
+    term_puts("ps4os " VERSION_STR " (build 2026-12)\n");
 }
 
 static void cmd_tasks(void) {
@@ -867,7 +918,7 @@ static void exec_line(const char *line) {
     else if (strcmp(cmd, "date") == 0) cmd_date();
     else if (strcmp(cmd, "uptime") == 0) cmd_uptime();
     else if (strcmp(cmd, "info") == 0) cmd_info();
-    else if (strcmp(cmd, "uname") == 0) term_puts("ps4os 0.2.0 PS4 x86_64\n");
+    else if (strcmp(cmd, "uname") == 0) term_puts("ps4os " VERSION_STR " PS4 x86_64\n");
     else if (strcmp(cmd, "mem") == 0) cmd_mem();
     else if (strcmp(cmd, "ticks") == 0) term_printf("ticks = %d\n", g_frame_id);
     else if (strcmp(cmd, "version") == 0) cmd_version();
@@ -899,6 +950,20 @@ static void exec_line(const char *line) {
     else term_printf("unknown command: '%s' (try 'help')\n", cmd);
 }
 
+/* ---- layout ---- */
+
+#define PANEL_H 26
+#define TASKBAR_H 26
+#define TASKBAR_Y (H - TASKBAR_H)
+#define TITLEBAR_H 22
+
+#define MENU_X 6
+#define MENU_W 196
+#define MENU_HDR 24
+#define MENU_ITEM 22
+#define MENU_H (MENU_HDR + 5 * MENU_ITEM + 8)
+#define MENU_Y (TASKBAR_Y - 2 - MENU_H)
+
 /* ---- window manager state ---- */
 
 #define WIN_COUNT 5
@@ -908,22 +973,40 @@ static void exec_line(const char *line) {
 #define K_SET 3
 #define K_ABOUT 4
 
-typedef struct { int open, x, y, w, h; const char *title; } Win;
+typedef struct {
+    int open, min, max;
+    int x, y, w, h;
+    int rx, ry, rw, rh; /* restore rect after maximize */
+    const char *title;
+} Win;
 
 static Win WINS[WIN_COUNT];
 static int ZORDER[WIN_COUNT] = {4, 3, 2, 1, 0};
 static int FOCUS = 0;
 
 static const Win DEFAULT_WINS[WIN_COUNT] = {
-    {0, 58, 20, 256, 150, "Terminal"},
-    {0, 70, 26, 200, 132, "Files"},
-    {0, 78, 28, 196, 128, "Tasks"},
-    {0, 84, 34, 190, 116, "Settings"},
-    {0, 90, 42, 196, 92, "About ps4os"},
+    {0, 0, 0, 116, 42, 460, 250, 0, 0, 0, 0, "Terminal"},
+    {0, 0, 0, 140, 54, 380, 230, 0, 0, 0, 0, "Files"},
+    {0, 0, 0, 150, 58, 360, 220, 0, 0, 0, 0, "Tasks"},
+    {0, 0, 0, 160, 64, 340, 200, 0, 0, 0, 0, "Settings"},
+    {0, 0, 0, 180, 80, 320, 150, 0, 0, 0, 0, "About ps4os"},
 };
 
 static const char *ICON_LABELS[5] = {"Terminal", "Files", "Tasks", "Settings", "About"};
-static const int ICON_POS[5][2] = {{12,20},{12,52},{12,84},{12,116},{12,148}};
+static const int ICON_POS[5][2] = {{22, 38}, {22, 96}, {22, 154}, {22, 212}, {22, 270}};
+#define ICON_BOX 34
+
+/* start menu */
+static int START_OPEN = 0;
+static const char *START_LABELS[5] = {"Terminal", "Files", "Tasks", "Settings", "About ps4os"};
+
+/* mouse / drag */
+static int MOUSE_X = W / 2;
+static int MOUSE_Y = H / 2;
+static int DRAG_WIN = -1;
+static int DRAG_MODE = 0; /* 1 move, 2 resize */
+static int DRAG_OX = 0;
+static int DRAG_OY = 0;
 
 /* files app state */
 static int FILE_CWD = 0;
@@ -938,13 +1021,13 @@ static int KB_MOVE_TIMER = 0;
 
 /* ---- on-screen keyboard layout ---- */
 
-#define KB_X 24
-#define KB_Y 58
-#define KB_W 272
-#define KB_H 109
-#define KB_KEY_W 26
-#define KB_KEY_H 14
-#define KB_KEY_STEP 15
+#define KB_X 40
+#define KB_Y 96
+#define KB_W 560
+#define KB_H 152
+#define KB_KEY_W 52
+#define KB_KEY_H 18
+#define KB_KEY_STEP 21
 
 enum { KA_CHAR = 0, KA_SHIFT, KA_SPACE, KA_BSP, KA_CLR, KA_ENTER };
 
@@ -978,7 +1061,7 @@ static const KbKey *KB_ROWS[6] = {KB_R0, KB_R1, KB_R2, KB_R3, KB_R4, KB_R5};
 static const int KB_ROW_LEN[6] = {10, 10, 10, 10, 10, 5};
 
 static int kb_key_x(int r, int c) {
-    int x = KB_X + 6;
+    int x = KB_X + 12;
     for (int i = 0; i < c; i++) x += KB_ROWS[r][i].w * KB_KEY_W;
     return x;
 }
@@ -1036,136 +1119,187 @@ static void kb_move(int dx, int dy) {
     KB_COL = c;
 }
 
-/* ---- drawing: panel / status bar / icons ---- */
-
-#define PANEL_H 14
-#define STATUS_Y 188
-#define STATUS_H 12
+/* ---- drawing: panel / taskbar / start menu / icons ---- */
 
 static void draw_panel(void) {
     fill_rect(0, 0, W, PANEL_H, PANEL);
     fill_rect(0, PANEL_H - 1, W, 1, PANEL_HI);
-    text(4, 3, "ps4os", WHITE);
-    text(38, 3, "system", LGRAY);
+    text(8, 9, "ps4os", WHITE);
+    text(8 + 6 * 6, 9, "system", LGRAY);
+
+    const char *hint;
+    if (KB_OPEN) hint = "X=type  O=close keyboard";
+    else hint = "X=click  drag=move  O=close  T=type";
+    text_centered(W / 2 + 30, 9, hint, DGRAY);
 
     char clock[6] = "--:--";
     if (g_tick_ok) snprintf(clock, sizeof(clock), "%02d:%02d", g_hour, g_min);
-    int cx = W - 6 - 5 * 6;
-    for (int i = 0; i < 5; i++) put_char(cx + i * 6, 3, (unsigned char)clock[i], WHITE);
+    int cx = W - 8 - 5 * 6;
+    for (int i = 0; i < 5; i++) put_char(cx + i * 6, 9, (unsigned char)clock[i], WHITE);
 
     if (g_show_fps) {
         char fps[10];
         snprintf(fps, sizeof(fps), "%d fps", g_fps);
-        text(cx - 8 - 5 * 6, 3, fps, (g_fps >= 40) ? GREEN : YELLOW);
+        text(cx - 10 - text_width(fps), 9, fps, (g_fps >= 40) ? GREEN : YELLOW);
     }
 }
 
-static void draw_status(void) {
-    fill_rect(0, STATUS_Y, W, STATUS_H, PANEL);
-    fill_rect(0, STATUS_Y, W, 1, PANEL_HI);
-    const char *hint;
-    if (KB_OPEN) hint = "X=type  O=close keyboard";
-    else if (FOCUS == K_TERM) hint = "X=click  T=type  O=close";
-    else hint = "X=click  O=close  T=type";
-    text(4, STATUS_Y + 3, hint, LGRAY);
+static const char *icon_title(int k);
 
+static void draw_taskbar(void) {
+    fill_rect(0, TASKBAR_Y, W, TASKBAR_H, PANEL);
+    fill_rect(0, TASKBAR_Y, W, 1, PANEL_HI);
+
+    /* Start button */
+    int bx = 6, by = TASKBAR_Y + 4, bw = 54, bh = 18;
+    fill_rect(bx, by, bw, bh, START_OPEN ? ACCENT : TITLE);
+    rect(bx, by, bw, bh, START_OPEN ? WHITE : PANEL_HI);
+    text_centered(bx + bw / 2, by + 6, "ps4os", WHITE);
+
+    /* window buttons */
+    int x = bx + bw + 8;
+    for (int pos = 0; pos < WIN_COUNT; pos++) {
+        int k = ZORDER[pos];
+        if (!WINS[k].open) continue;
+        const char *title = icon_title(k);
+        int tw = text_width(title) + 16;
+        if (tw > 132) tw = 132;
+        if (x + tw > W - 84) break;
+        int active = (FOCUS == k && !WINS[k].min);
+        fill_rect(x, by, tw, bh, active ? TITLE : PANEL_HI);
+        rect(x, by, tw, bh, active ? ACCENT : PANEL);
+        text_clip(x + 8, by + 6, title, tw - 14, active ? WHITE : LGRAY);
+        x += tw + 4;
+    }
+
+    /* ram info on the right */
     char ram[24];
     snprintf(ram, sizeof(ram), "ram %d/%d", RFS_USED, RFS_NODES);
-    text(W - 4 - text_width(ram), STATUS_Y + 3, ram, ACCENT);
+    text(W - 6 - text_width(ram), TASKBAR_Y + 10, ram, ACCENT);
+}
+
+static int start_item_at(int mx, int my) {
+    if (mx < MENU_X || mx >= MENU_X + MENU_W) return -1;
+    int y0 = MENU_Y + MENU_HDR + 4;
+    if (my < y0) return -1;
+    int i = (my - y0) / MENU_ITEM;
+    if (i < 0 || i >= 5) return -1;
+    return i;
+}
+
+static void draw_start_menu(void) {
+    if (!START_OPEN) return;
+    fill_rect(MENU_X + 4, MENU_Y + 4, MENU_W, MENU_H, SHADOW);
+    fill_rect(MENU_X, MENU_Y, MENU_W, MENU_H, PANEL);
+    rect(MENU_X, MENU_Y, MENU_W, MENU_H, PANEL_HI);
+    fill_rect(MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_HDR - 1, TITLE);
+    text(MENU_X + 12, MENU_Y + 9, "ps4os", WHITE);
+    text(MENU_X + 12 + 6 * 6, MENU_Y + 9, "start", LGRAY);
+
+    int y0 = MENU_Y + MENU_HDR + 4;
+    int hx = MOUSE_X + 5, hy = MOUSE_Y + 8;
+    for (int i = 0; i < 5; i++) {
+        int iy = y0 + i * MENU_ITEM;
+        int hover = (hx >= MENU_X && hx < MENU_X + MENU_W && hy >= iy && hy < iy + MENU_ITEM && !KB_OPEN);
+        if (hover) fill_rect(MENU_X + 4, iy, MENU_W - 8, MENU_ITEM - 2, PANEL_HI);
+        fill_rect(MENU_X + 10, iy + 7, 6, 6, hover ? ACCENT : TITLE);
+        text(MENU_X + 24, iy + 7, START_LABELS[i], hover ? WHITE : LGRAY);
+    }
 }
 
 static void draw_icon(int ix, int iy, int kind, const char *label) {
+    int s = ICON_BOX;
     if (kind == K_TERM) {
-        fill_rect(ix, iy, 24, 22, TERM_BG);
-        rect(ix, iy, 24, 22, LGRAY);
-        text(ix + 4, iy + 7, ">_", GREEN);
+        fill_rect(ix, iy, s, s, TERM_BG);
+        rect(ix, iy, s, s, PANEL_HI);
+        text(ix + 8, iy + 13, ">_", GREEN);
     } else if (kind == K_FILES) {
-        fill_rect(ix + 1, iy + 3, 10, 4, GOLD);
-        fill_rect(ix + 1, iy + 6, 22, 14, YELLOW);
-        rect(ix, iy + 2, 24, 19, INK);
+        fill_rect(ix + 6, iy + 7, 12, 5, GOLD);
+        fill_rect(ix + 4, iy + 10, 26, 17, YELLOW);
+        rect(ix + 2, iy + 6, 30, 24, INK);
     } else if (kind == K_TASKS) {
-        fill_rect(ix, iy, 24, 22, PANEL);
-        rect(ix, iy, 24, 22, LGRAY);
-        fill_rect(ix + 3, iy + 14, 4, 5, GREEN);
-        fill_rect(ix + 9, iy + 9, 4, 10, CYAN);
-        fill_rect(ix + 15, iy + 5, 4, 14, YELLOW);
+        fill_rect(ix, iy, s, s, PANEL);
+        rect(ix, iy, s, s, PANEL_HI);
+        fill_rect(ix + 6, iy + 21, 5, 7, GREEN);
+        fill_rect(ix + 14, iy + 14, 5, 14, CYAN);
+        fill_rect(ix + 22, iy + 8, 5, 20, YELLOW);
     } else if (kind == K_SET) {
-        fill_rect(ix, iy, 24, 22, PANEL);
-        rect(ix, iy, 24, 22, LGRAY);
-        fill_rect(ix + 3, iy + 5, 18, 2, LGRAY);
-        fill_rect(ix + 3, iy + 10, 18, 2, LGRAY);
-        fill_rect(ix + 3, iy + 15, 18, 2, LGRAY);
-        fill_rect(ix + 12, iy + 3, 4, 6, ACCENT);
-        fill_rect(ix + 6, iy + 8, 4, 6, GREEN);
-        fill_rect(ix + 15, iy + 13, 4, 6, YELLOW);
+        fill_rect(ix, iy, s, s, PANEL);
+        rect(ix, iy, s, s, PANEL_HI);
+        fill_rect(ix + 6, iy + 9, 22, 2, LGRAY);
+        fill_rect(ix + 6, iy + 16, 22, 2, LGRAY);
+        fill_rect(ix + 6, iy + 23, 22, 2, LGRAY);
+        fill_rect(ix + 16, iy + 6, 5, 8, ACCENT);
+        fill_rect(ix + 9, iy + 13, 5, 8, GREEN);
+        fill_rect(ix + 20, iy + 20, 5, 8, YELLOW);
     } else {
-        fill_rect(ix, iy, 24, 22, TITLE);
-        rect(ix, iy, 24, 22, LGRAY);
-        text(ix + 10, iy + 7, "i", WHITE);
+        fill_rect(ix, iy, s, s, TITLE);
+        rect(ix, iy, s, s, PANEL_HI);
+        text(ix + 15, iy + 13, "i", WHITE);
     }
     int lw = text_width(label);
-    text(ix + 12 - lw / 2, iy + 23, label, LGRAY);
+    text(ix + s / 2 - lw / 2, iy + s + 6, label, LGRAY);
 }
 
 static void draw_icons(void) {
     for (int k = 0; k < 5; k++) draw_icon(ICON_POS[k][0], ICON_POS[k][1], k, ICON_LABELS[k]);
 }
 
-/* ---- drawing: windows ---- */
+/* ---- drawing: window contents ---- */
 
 static void draw_term_win(Win w) {
-    int cx = w.x + 1;
-    int cy = w.y + 14;
-    int cw = w.w - 2;
-    int chh = w.h - 15;
+    int cx = w.x + 2;
+    int cy = w.y + TITLEBAR_H + 1;
+    int cw = w.w - 4;
+    int chh = w.h - TITLEBAR_H - 3;
     fill_rect(cx, cy, cw, chh, TERM_BG);
-    int vis_rows = (chh - 2) / 8;
+    int vis_rows = (chh - 6) / TERM_LINE_H;
     if (vis_rows < 1) vis_rows = 1;
     int start = (TERM_ROW + 1 >= vis_rows) ? (TERM_ROW + 1 - vis_rows) : 0;
     for (int r = start; r <= TERM_ROW; r++) {
-        int row_y = cy + 2 + (r - start) * 8;
+        int row_y = cy + 4 + (r - start) * TERM_LINE_H;
         int len = (r == TERM_ROW) ? TERM_COL : TERM_COLS;
         for (int c = 0; c < len; c++) {
             char ch = TERM[r][c];
-            if (ch != ' ') put_char(cx + 3 + c * 6, row_y, (unsigned char)ch, TERM_FG);
+            if (ch != ' ') put_char(cx + 6 + c * 6, row_y, (unsigned char)ch, TERM_FG);
         }
     }
     if (FOCUS == K_TERM) {
-        int cur_y = cy + 2 + (TERM_ROW - start) * 8;
-        fill_rect(cx + 3 + TERM_COL * 6, cur_y + 7, 5, 1, TERM_FG);
+        int cur_y = cy + 4 + (TERM_ROW - start) * TERM_LINE_H;
+        fill_rect(cx + 6 + TERM_COL * 6, cur_y + 8, 5, 1, TERM_FG);
     }
 }
 
+static int files_body(Win w) {
+    return w.y + TITLEBAR_H + 6;
+}
+
 static void draw_files_win(Win w) {
-    fill_rect(w.x + 1, w.y + 14, w.w - 2, w.h - 15, WIN);
-    int x = w.x + 5, y = w.y + 17;
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
+    int x = w.x + 8, y = files_body(w);
     if (FILE_VIEW >= 0) {
         int len = RFS[FILE_VIEW].len;
         if (len > RFS_DATA) len = RFS_DATA;
-        int cols = (w.w - 10) / 6;
+        int cols = (w.w - 16) / 6;
         if (cols < 1) cols = 1;
-        int rows = (w.h - 30) / 8;
+        int rows = (w.h - 46) / 12;
         if (rows < 1) rows = 1;
         int r = 0, c = 0;
-        int used_rows = 1;
         for (int i = 0; i < len && r < rows; i++) {
             char ch = RFS_BUF[FILE_VIEW][i];
             if (ch == '\n') {
                 r++;
                 c = 0;
-                used_rows = r + 1;
                 continue;
             }
             if (ch < 0x20 || ch >= 0x7f) ch = '?';
-            put_char(x + c * 6, y + r * 8, (unsigned char)ch, INK);
+            put_char(x + c * 6, y + r * 12, (unsigned char)ch, INK);
             c++;
             if (c >= cols) {
                 c = 0;
                 r++;
-                used_rows = r + 1;
             }
         }
-        if (used_rows > rows) text(x, y + (w.h - 30) - 6, "...", DGRAY);
         return;
     }
     int count = 0;
@@ -1174,31 +1308,29 @@ static void draw_files_win(Win w) {
         if (c < 0) break;
         count++;
     }
-    int rows = (w.h - 30) / 9;
+    int rows = (w.h - 40) / 12;
     if (rows < 1) rows = 1;
     int row = 0;
     if (FILE_CWD != 0) {
-        int hot = 0; /* hover computed in draw_scene_after? keep simple: no hover */
-        (void)hot;
-        text(x, y + row * 9, "..", DGRAY);
+        text(x, y + row * 12, "..", DGRAY);
         row++;
     }
     for (int i = 0; i < count && row < rows; i++) {
         int c = rfs_nth_child(FILE_CWD, i);
         char name[RFS_NAME + 2];
         snprintf(name, sizeof(name), "%s%s", rfs_name(c), rfs_is_dir(c) ? "/" : "");
-        text(x, y + row * 9, name, rfs_is_dir(c) ? TITLE : INK);
+        text(x, y + row * 12, name, rfs_is_dir(c) ? TITLE : INK);
         row++;
     }
     if (count == 0 && FILE_CWD == 0) text(x, y, "(empty)", DGRAY);
 }
 
 static void draw_tasks_win(Win w) {
-    fill_rect(w.x + 1, w.y + 14, w.w - 2, w.h - 15, WIN);
-    int x = w.x + 5, y = w.y + 17;
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
+    int x = w.x + 8, y = w.y + TITLEBAR_H + 6;
     text(x, y, "ID NAME     STATE  TICKS", ACCENT);
-    y += 10;
-    int rows = (w.h - 42) / 8;
+    y += 12;
+    int rows = (w.h - 58) / 11;
     if (rows < 1) rows = 1;
     int row = 0;
     for (int i = 0; i < MAX_TASKS && row < rows; i++) {
@@ -1207,54 +1339,55 @@ static void draw_tasks_win(Win w) {
         snprintf(line, sizeof(line), "%d  %-8s %-6s %llu", i, TASKS[i].name,
                  task_state_name(TASKS[i].state), TASKS[i].ticks % 100000ULL);
         text(x, y, line, INK);
-        y += 8;
+        y += 11;
         row++;
     }
-    y += 2;
+    y += 4;
     unsigned long long up = rtc_uptime();
-    char line[40];
+    char line[48];
     if (g_tick_ok) snprintf(line, sizeof(line), "up %02llu:%02llu:%02llu", up / 3600, (up / 60) % 60, up % 60);
     else snprintf(line, sizeof(line), "frames %d", g_frame_id);
     text(x, y, line, INK);
-    y += 8;
+    y += 11;
     snprintf(line, sizeof(line), "switches %llu", g_switches);
     text(x, y, line, INK);
-    y += 8;
+    y += 11;
     snprintf(line, sizeof(line), "fps %d  frames %d", g_fps, g_frame_id);
     text(x, y, line, INK);
 }
 
 static const char *SPEED_NAMES[3] = {"slow", "normal", "fast"};
 
+static int settings_row_y(Win w, int row) {
+    return w.y + TITLEBAR_H + 10 + row * 20;
+}
+
 static void draw_set_win(Win w) {
-    fill_rect(w.x + 1, w.y + 14, w.w - 2, w.h - 15, WIN);
-    int x = w.x + 5, y = w.y + 17;
-    char line[40];
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
+    int x = w.x + 8;
+    char line[48];
     snprintf(line, sizeof(line), "cursor speed: %s", SPEED_NAMES[g_cursor_speed]);
-    text(x, y, line, INK);
-    y += 12;
+    text(x, settings_row_y(w, 0) + 4, line, INK);
     snprintf(line, sizeof(line), "clock: UTC%+d", g_tz);
-    text(x, y, line, INK);
-    y += 12;
+    text(x, settings_row_y(w, 1) + 4, line, INK);
     snprintf(line, sizeof(line), "show fps: %s", g_show_fps ? "on" : "off");
-    text(x, y, line, INK);
-    y += 14;
-    text(x, y, "click a line to change it", DGRAY);
+    text(x, settings_row_y(w, 2) + 4, line, INK);
+    text(x, settings_row_y(w, 3) + 8, "click a line to change it", DGRAY);
+    text(x, settings_row_y(w, 3) + 20, "saved in /data/ps4os_settings.conf", DGRAY);
 }
 
 static void draw_about_win(Win w) {
-    fill_rect(w.x + 1, w.y + 14, w.w - 2, w.h - 15, WIN);
-    int x = w.x + 5, y = w.y + 17;
-    text(x, y, "ps4os 0.2.0", ACCENT); y += 10;
-    text(x, y, "PS4 port - full system", INK); y += 9;
-    text(x, y, "shell + ramfs + tasks", INK); y += 9;
+    fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
+    int x = w.x + 8, y = w.y + TITLEBAR_H + 10;
+    text(x, y, "ps4os " VERSION_STR, ACCENT); y += 18;
+    text(x, y, "PS4 port - full system", INK); y += 16;
+    text(x, y, "desktop, taskbar, start menu", INK); y += 16;
+    text(x, y, "shell + ramfs + tasks", INK); y += 16;
     text(x, y, "PS4 Slim fw 9.00", INK);
 }
 
-static void draw_window(int k) {
-    Win w = WINS[k];
+static const char *icon_title(int k) {
     static char file_title[64];
-    const char *title = w.title;
     if (k == K_FILES) {
         if (FILE_VIEW >= 0) {
             snprintf(file_title, sizeof(file_title), "Files - %s", rfs_name(FILE_VIEW));
@@ -1263,47 +1396,68 @@ static void draw_window(int k) {
             rfs_path(FILE_CWD, p, sizeof(p));
             snprintf(file_title, sizeof(file_title), "Files - %s", p);
         }
-        title = file_title;
+        return file_title;
     }
-    fill_rect(w.x + 3, w.y + 3, w.w, w.h, SHADOW);
+    return WINS[k].title;
+}
+
+static void draw_window(int k) {
+    Win w = WINS[k];
+    const char *title = icon_title(k);
+    if (!w.max) fill_rect(w.x + 4, w.y + 4, w.w, w.h, SHADOW);
     fill_rect(w.x, w.y, w.w, w.h, WIN);
     rect(w.x, w.y, w.w, w.h, INK);
-    fill_rect(w.x + 1, w.y + 1, w.w - 2, 12, (FOCUS == k) ? TITLE : TITLE_OFF);
-    text(w.x + 4, w.y + 4, title, WHITE);
-    fill_rect(w.x + w.w - 11, w.y + 3, 8, 8, RED);
-    text(w.x + w.w - 9, w.y + 4, "x", WHITE);
+    fill_rect(w.x + 1, w.y + 1, w.w - 2, TITLEBAR_H - 2, (FOCUS == k) ? TITLE : TITLE_OFF);
+    text_clip(w.x + 8, w.y + 8, title, w.w - 54, WHITE);
+
+    /* maximize button */
+    int mxb = w.x + w.w - 38, myb = w.y + 4;
+    fill_rect(mxb, myb, 14, 14, PANEL_HI);
+    rect(mxb, myb, 14, 14, INK);
+    text(mxb + 4, myb + 4, w.max ? "-" : "+", WHITE);
+    /* close button */
+    int cxb = w.x + w.w - 20, cyb = w.y + 4;
+    fill_rect(cxb, cyb, 14, 14, RED);
+    rect(cxb, cyb, 14, 14, INK);
+    text(cxb + 4, cyb + 4, "x", WHITE);
 
     if (k == K_TERM) draw_term_win(w);
     else if (k == K_FILES) draw_files_win(w);
     else if (k == K_TASKS) draw_tasks_win(w);
     else if (k == K_SET) draw_set_win(w);
     else draw_about_win(w);
+
+    /* resize grip */
+    if (!w.max) {
+        for (int i = 0; i < 3; i++)
+            fill_rect(w.x + w.w - 5 - i * 4, w.y + w.h - 5, 3, 3, DGRAY);
+    }
 }
 
 static void draw_keyboard(void) {
     if (!KB_OPEN) return;
-    fill_rect(KB_X + 3, KB_Y + 3, KB_W, KB_H, SHADOW);
-    fill_rect(KB_X, KB_Y, KB_W, KB_H, WIN);
-    rect(KB_X, KB_Y, KB_W, KB_H, INK);
-    fill_rect(KB_X + 1, KB_Y + 1, KB_W - 2, 12, TITLE);
-    text(KB_X + 4, KB_Y + 4, KB_SHIFT ? "keyboard  SHIFT on" : "keyboard  a-z", WHITE);
-    fill_rect(KB_X + KB_W - 11, KB_Y + 3, 8, 8, RED);
-    text(KB_X + KB_W - 9, KB_Y + 4, "x", WHITE);
+    fill_rect(KB_X + 4, KB_Y + 4, KB_W, KB_H, SHADOW);
+    fill_rect(KB_X, KB_Y, KB_W, KB_H, PANEL);
+    rect(KB_X, KB_Y, KB_W, KB_H, PANEL_HI);
+    fill_rect(KB_X + 1, KB_Y + 1, KB_W - 2, 18, TITLE);
+    text(KB_X + 10, KB_Y + 7, KB_SHIFT ? "keyboard  SHIFT on" : "keyboard  a-z", WHITE);
+    fill_rect(KB_X + KB_W - 20, KB_Y + 4, 14, 14, RED);
+    text(KB_X + KB_W - 16, KB_Y + 8, "x", WHITE);
     for (int r = 0; r < 6; r++) {
-        int ky = KB_Y + 16 + r * KB_KEY_STEP;
+        int ky = KB_Y + 24 + r * KB_KEY_STEP;
         for (int c = 0; c < KB_ROW_LEN[r]; c++) {
             const KbKey *k = &KB_ROWS[r][c];
             int kx = kb_key_x(r, c);
-            int kw = k->w * KB_KEY_W - 1;
+            int kw = k->w * KB_KEY_W - 2;
             int sel = (r == KB_ROW && c == KB_COL);
-            fill_rect(kx, ky, kw, KB_KEY_H, sel ? ACCENT : PANEL);
-            if (sel) rect(kx, ky, kw, KB_KEY_H, WHITE);
+            fill_rect(kx, ky, kw, KB_KEY_H, sel ? ACCENT : (PANEL_HI));
+            rect(kx, ky, kw, KB_KEY_H, sel ? WHITE : PANEL);
             const char *lab = k->label;
             if (k->action == KA_CHAR && KB_SHIFT && lab[0] >= 'a' && lab[0] <= 'z') {
                 char up[2] = {(char)(lab[0] - 'a' + 'A'), 0};
-                text(kx + (kw - 6) / 2, ky + 4, up, WHITE);
+                text(kx + (kw - 6) / 2, ky + 6, up, WHITE);
             } else {
-                text(kx + (kw - text_width(lab)) / 2, ky + 4, lab, sel ? WHITE : INK);
+                text(kx + (kw - text_width(lab)) / 2, ky + 6, lab, sel ? WHITE : LGRAY);
             }
         }
     }
@@ -1331,40 +1485,46 @@ static const char *CURSOR[17] = {
     "      XX   ",
 };
 
-static int MOUSE_X = W / 2;
-static int MOUSE_Y = H / 2;
-
 static void draw_cursor(int mx, int my) {
     for (int row = 0; row < 17; row++) {
         for (int col = 0; col < 11; col++) {
             char ch = CURSOR[row][col];
-            if (ch == 'X') pixel(mx + col, my + row, BLACK);
-            else if (ch == '.') pixel(mx + col, my + row, WHITE);
+            if (ch == 'X') fill_rect(mx + col * 2, my + row * 2, 2, 2, BLACK);
+            else if (ch == '.') fill_rect(mx + col * 2, my + row * 2, 2, 2, WHITE);
+        }
+    }
+}
+
+static void draw_wallpaper(void) {
+    /* dark blue vertical dither: lighter at the top, darker at the bottom */
+    for (int y = 0; y < H; y++) {
+        uint8_t c = (y * 3 / 2 < H) ? BG : BG2;
+        for (int x = 0; x < W; x++) {
+            BACK[y * W + x] = ((x ^ y) & 1) ? (uint8_t)(c == BG ? BG2 : BG) : c;
         }
     }
 }
 
 static void draw_scene(void) {
-    clearbuf(BG);
-    fill_rect(0, 150, W, 50, BG2);
-    fill_rect(0, 18, W, 1, BG2);
+    draw_wallpaper();
     draw_icons();
     for (int pos = 0; pos < WIN_COUNT; pos++) {
         int k = ZORDER[pos];
-        if (WINS[k].open) draw_window(k);
+        if (WINS[k].open && !WINS[k].min) draw_window(k);
     }
     draw_panel();
-    draw_status();
+    draw_taskbar();
+    draw_start_menu();
     draw_keyboard();
     if (!KB_OPEN) draw_cursor(MOUSE_X, MOUSE_Y);
 }
 
-/* ---- window / icon interaction ---- */
+/* ---- window / icon / menu interaction ---- */
 
 static int window_at(int mx, int my) {
     for (int i = WIN_COUNT - 1; i >= 0; i--) {
         int k = ZORDER[i];
-        if (!WINS[k].open) continue;
+        if (!WINS[k].open || WINS[k].min) continue;
         Win *w = &WINS[k];
         if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h) return k;
     }
@@ -1383,14 +1543,31 @@ static void bring_to_front(int k) {
     FOCUS = k;
 }
 
+/* pick the top visible window as focus (or -1) */
+static void focus_top(void) {
+    for (int i = WIN_COUNT - 1; i >= 0; i--) {
+        int k = ZORDER[i];
+        if (WINS[k].open && !WINS[k].min) { FOCUS = k; return; }
+    }
+    FOCUS = -1;
+}
+
 static void close_window(int k) {
     WINS[k].open = 0;
+    WINS[k].min = 0;
     if (k == K_TERM) kb_close();
-    if (FOCUS == k) {
-        for (int i = WIN_COUNT - 1; i >= 0; i--) {
-            int j = ZORDER[i];
-            if (WINS[j].open) { FOCUS = j; break; }
-        }
+    if (FOCUS == k) focus_top();
+}
+
+static void toggle_max(int k) {
+    Win *w = &WINS[k];
+    if (!w->max) {
+        w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
+        w->x = 0; w->y = PANEL_H; w->w = W; w->h = TASKBAR_Y - PANEL_H;
+        w->max = 1;
+    } else {
+        w->x = w->rx; w->y = w->ry; w->w = w->rw; w->h = w->rh;
+        w->max = 0;
     }
 }
 
@@ -1403,19 +1580,22 @@ static void open_window(int k) {
             FILE_VIEW = -1;
         }
     }
+    WINS[k].min = 0;
     bring_to_front(k);
+    START_OPEN = 0;
 }
 
-static void files_click(Win w, int mx, int my) {
+static void files_click(int k, int mx, int my) {
+    Win w = WINS[k];
     if (FILE_VIEW >= 0) {
         FILE_VIEW = -1;
         return;
     }
-    int x = w.x + 5, y = w.y + 17;
-    int rows = (w.h - 30) / 9;
+    int x = w.x + 8, y = files_body(w);
+    int rows = (w.h - 40) / 12;
     if (rows < 1) rows = 1;
-    if (mx < x || mx > w.x + w.w - 4) return;
-    int row = (my - y) / 9;
+    if (mx < x || mx > w.x + w.w - 8) return;
+    int row = (my - y) / 12;
     if (row < 0 || row > rows) return;
     int r = 0;
     if (FILE_CWD != 0) {
@@ -1435,10 +1615,12 @@ static void files_click(Win w, int mx, int my) {
     }
 }
 
-static void settings_click(Win w, int mx, int my) {
-    (void)mx;
-    int y = w.y + 17;
-    int row = (my - y) / 12;
+static void settings_click(int mx, int my) {
+    int k = K_SET;
+    Win w = WINS[k];
+    if (mx < w.x + 4 || mx > w.x + w.w - 4) return;
+    int y0 = settings_row_y(w, 0);
+    int row = (my - y0) / 20;
     if (row < 0 || row > 2) return;
     if (row == 0) g_cursor_speed = (g_cursor_speed + 1) % 3;
     else if (row == 1) {
@@ -1446,25 +1628,115 @@ static void settings_click(Win w, int mx, int my) {
         if (g_tz > 12) g_tz = -12;
         clock_update();
     } else g_show_fps = !g_show_fps;
+    settings_save();
 }
 
-static void click_at(int mx, int my) {
+static void taskbar_click(int mx, int my) {
+    (void)my;
+    if (mx >= 6 && mx < 6 + 54) {
+        START_OPEN = !START_OPEN;
+        return;
+    }
+    int x = 6 + 54 + 8;
+    for (int pos = 0; pos < WIN_COUNT; pos++) {
+        int k = ZORDER[pos];
+        if (!WINS[k].open) continue;
+        int tw = text_width(icon_title(k)) + 16;
+        if (tw > 132) tw = 132;
+        if (x + tw > W - 84) break;
+        if (mx >= x && mx < x + tw) {
+            if (WINS[k].min) {
+                WINS[k].min = 0;
+                bring_to_front(k);
+            } else if (FOCUS == k) {
+                WINS[k].min = 1;
+                if (k == K_TERM) kb_close();
+                focus_top();
+            } else {
+                bring_to_front(k);
+            }
+            return;
+        }
+        x += tw + 4;
+    }
+}
+
+static void drag_update(int mx, int my) {
+    if (DRAG_WIN < 0) return;
+    Win *w = &WINS[DRAG_WIN];
+    if (DRAG_MODE == 1) {
+        int nx = mx - DRAG_OX;
+        int ny = my - DRAG_OY;
+        if (nx < 0) nx = 0;
+        if (nx > W - w->w) nx = W - w->w;
+        if (ny < PANEL_H) ny = PANEL_H;
+        if (ny > TASKBAR_Y - TITLEBAR_H) ny = TASKBAR_Y - TITLEBAR_H;
+        w->x = nx;
+        w->y = ny;
+    } else if (DRAG_MODE == 2) {
+        int nw = mx - w->x + 8;
+        int nh = my - w->y + 8;
+        if (nw < 180) nw = 180;
+        if (nw > W - w->x) nw = W - w->x;
+        if (nh < 110) nh = 110;
+        if (nh > TASKBAR_Y - w->y) nh = TASKBAR_Y - w->y;
+        w->w = nw;
+        w->h = nh;
+    }
+}
+
+static void press_at(int mx, int my) {
+    if (my >= TASKBAR_Y) {
+        taskbar_click(mx, my);
+        return;
+    }
+    if (START_OPEN) {
+        int it = start_item_at(mx, my);
+        START_OPEN = 0;
+        if (it >= 0) {
+            open_window(it);
+            return;
+        }
+    }
     int k = window_at(mx, my);
     if (k >= 0) {
-        Win w = WINS[k];
-        if (mx >= w.x + w.w - 11 && mx < w.x + w.w - 3 && my >= w.y + 3 && my < w.y + 11) {
+        Win *w = &WINS[k];
+        /* close button */
+        if (mx >= w->x + w->w - 20 && mx < w->x + w->w - 6 && my >= w->y + 4 && my < w->y + 18) {
             close_window(k);
             return;
         }
+        /* maximize button */
+        if (mx >= w->x + w->w - 38 && mx < w->x + w->w - 24 && my >= w->y + 4 && my < w->y + 18) {
+            bring_to_front(k);
+            toggle_max(k);
+            return;
+        }
         bring_to_front(k);
-        if (k == K_FILES) files_click(w, mx, my);
-        else if (k == K_SET) settings_click(w, mx, my);
+        /* title bar: move window */
+        if (my >= w->y && my < w->y + TITLEBAR_H) {
+            if (!w->max) {
+                DRAG_WIN = k;
+                DRAG_MODE = 1;
+                DRAG_OX = mx - w->x;
+                DRAG_OY = my - w->y;
+            }
+            return;
+        }
+        /* resize grip */
+        if (!w->max && mx >= w->x + w->w - 16 && my >= w->y + w->h - 16) {
+            DRAG_WIN = k;
+            DRAG_MODE = 2;
+            return;
+        }
+        if (k == K_FILES) files_click(k, mx, my);
+        else if (k == K_SET) settings_click(mx, my);
         else if (k == K_TERM) kb_open();
         return;
     }
     for (int i = 0; i < 5; i++) {
         int ix = ICON_POS[i][0], iy = ICON_POS[i][1];
-        if (mx >= ix && mx < ix + 24 && my >= iy && my < iy + 32) {
+        if (mx >= ix && mx < ix + ICON_BOX && my >= iy && my < iy + ICON_BOX + 14) {
             open_window(i);
             return;
         }
@@ -1644,34 +1916,32 @@ static int present_full(screen_t *s, int frame) {
 
 /* ---- boot screen ---- */
 
-#define BOOT_FRAMES 150
+#define BOOT_FRAMES 90
 
 static void draw_boot(int f) {
-    clearbuf(BG);
-    fill_rect(0, 0, W, 10, BG2);
-    fill_rect(0, H - 10, W, 10, BG2);
-    text_scaled((W - 5 * 6 * 2) / 2, 42, "ps4os", WHITE, 2);
-    text_centered(W / 2, 70, "system 0.2.0  (PS4 port)", LGRAY);
+    draw_wallpaper();
+    text_scaled((W - 5 * 6 * 3) / 2, 48, "ps4os", WHITE, 3);
+    text_centered(W / 2, 100, "system " VERSION_STR "  (PS4 port)", LGRAY);
 
     static const char *lines[7] = {
-        "cpu: x86_64 (PS4 Slim)        OK",
-        "memory: direct memory         OK",
-        "video: 1920x1080 RGBA         OK",
-        "input: DualShock 4 (scePad)   OK",
-        "ramfs: 32 nodes, 64 KiB       OK",
-        "shell: built-in commands      OK",
+        "cpu: x86_64 (PS4 Slim)             OK",
+        "memory: direct memory              OK",
+        "video: 1920x1080 RGBA              OK",
+        "input: DualShock 4 (scePad)        OK",
+        "ramfs: 32 nodes, 64 KiB            OK",
+        "shell: built-in commands           OK",
         "starting desktop ...",
     };
-    int shown = f / 16 + 1;
+    int shown = f / 12 + 1;
     if (shown > 7) shown = 7;
     for (int i = 0; i < shown; i++) {
-        text(34, 96 + i * 9, lines[i], TERM_FG);
+        text(170, 148 + i * 14, lines[i], TERM_FG);
     }
-    fill_rect(50, 168, 220, 10, PANEL);
-    rect(50, 168, 220, 10, PANEL_HI);
-    int p = f * 216 / BOOT_FRAMES;
-    if (p > 216) p = 216;
-    if (p > 0) fill_rect(52, 170, p, 6, ACCENT);
+    fill_rect(160, 270, 320, 14, PANEL);
+    rect(160, 270, 320, 14, PANEL_HI);
+    int p = f * 312 / BOOT_FRAMES;
+    if (p > 312) p = 312;
+    if (p > 0) fill_rect(164, 274, p, 6, ACCENT);
 }
 
 /* ---- controller ---- */
@@ -1693,22 +1963,22 @@ static int open_pad(void) {
 
 static void move_pointer(int lx, int ly, uint32_t buttons) {
     const int dz = 32;
-    int div = (g_cursor_speed == 0) ? 40 : (g_cursor_speed == 2 ? 14 : 24);
+    int div = (g_cursor_speed == 0) ? 60 : (g_cursor_speed == 2 ? 20 : 36);
     int stepx = 0, stepy = 0;
     if (lx < 128 - dz) stepx = -(((128 - dz) - lx) / div + 1);
     else if (lx > 128 + dz) stepx = ((lx - (128 + dz)) / div + 1);
     if (ly < 128 - dz) stepy = -(((128 - dz) - ly) / div + 1);
     else if (ly > 128 + dz) stepy = ((ly - (128 + dz)) / div + 1);
-    if (buttons & ORBIS_PAD_BUTTON_LEFT) stepx -= 2;
-    if (buttons & ORBIS_PAD_BUTTON_RIGHT) stepx += 2;
-    if (buttons & ORBIS_PAD_BUTTON_UP) stepy -= 2;
-    if (buttons & ORBIS_PAD_BUTTON_DOWN) stepy += 2;
+    if (buttons & ORBIS_PAD_BUTTON_LEFT) stepx -= 3;
+    if (buttons & ORBIS_PAD_BUTTON_RIGHT) stepx += 3;
+    if (buttons & ORBIS_PAD_BUTTON_UP) stepy -= 3;
+    if (buttons & ORBIS_PAD_BUTTON_DOWN) stepy += 3;
     MOUSE_X += stepx;
     MOUSE_Y += stepy;
     if (MOUSE_X < 0) MOUSE_X = 0;
     if (MOUSE_Y < 0) MOUSE_Y = 0;
-    if (MOUSE_X > W - 12) MOUSE_X = W - 12;
-    if (MOUSE_Y > H - 18) MOUSE_Y = H - 18;
+    if (MOUSE_X > W - 24) MOUSE_X = W - 24;
+    if (MOUSE_Y > H - 36) MOUSE_Y = H - 36;
 }
 
 static void kb_stick_move(int lx, int ly) {
@@ -1748,15 +2018,24 @@ static void handle_pad(int pad, uint32_t *prev_buttons) {
     }
 
     move_pointer(pd.leftStick.x, pd.leftStick.y, buttons);
-    if (newly & ORBIS_PAD_BUTTON_CROSS) {
-        click_at(MOUSE_X + 5, MOUSE_Y + 8);
+    int mx = MOUSE_X + 10, my = MOUSE_Y + 16;
+    if (newly & ORBIS_PAD_BUTTON_CROSS) press_at(mx, my);
+    if (buttons & ORBIS_PAD_BUTTON_CROSS) {
+        if (DRAG_WIN >= 0) drag_update(mx, my);
+    } else {
+        DRAG_WIN = -1;
+        DRAG_MODE = 0;
     }
     if (newly & ORBIS_PAD_BUTTON_CIRCLE) {
-        int k = window_at(MOUSE_X + 5, MOUSE_Y + 8);
+        int k = window_at(mx, my);
         if (k >= 0) close_window(k);
+        else START_OPEN = 0;
     }
     if (newly & ORBIS_PAD_BUTTON_TRIANGLE) {
         if (FOCUS == K_TERM && WINS[K_TERM].open) kb_open();
+    }
+    if (newly & ORBIS_PAD_BUTTON_OPTIONS) {
+        START_OPEN = !START_OPEN;
     }
 }
 
@@ -1764,13 +2043,14 @@ static void handle_pad(int pad, uint32_t *prev_buttons) {
 
 int main(void) {
     log_open();
-    log_line("ps4os system 0.2.0: start");
+    log_line("ps4os system " VERSION_STR ": start");
 
+    settings_load();
     tasks_init();
     rfs_seed();
     term_reset();
     {
-        const char *w = "ps4os 0.2.0 ready. Type 'help'.";
+        const char *w = "ps4os " VERSION_STR " ready. Type 'help'.";
         while (*w) term_put(*w++);
         term_put('\n');
     }
@@ -1800,7 +2080,9 @@ int main(void) {
         log_line("ps4os: init failed; retrying forever");
         for (;;) sceKernelUsleep(500000);
     }
-    log_line("video %ux%u ready", (unsigned)s.width, (unsigned)s.height);
+    log_line("video %ux%u ready (ui %dx%d, scale %u)",
+             (unsigned)s.width, (unsigned)s.height, W, H,
+             (unsigned)(s.width / W));
 
     /* boot screen */
     int frame = 0;
@@ -1827,7 +2109,6 @@ int main(void) {
     }
 
     uint32_t prev_buttons = 0;
-    int pad_warned = 0;
     int flip_warned = 0;
 
     for (;;) {
@@ -1843,7 +2124,6 @@ int main(void) {
         }
 
         handle_pad(pad, &prev_buttons);
-        (void)pad_warned;
 
         tasks_tick();
         draw_scene();

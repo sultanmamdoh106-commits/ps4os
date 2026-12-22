@@ -140,9 +140,21 @@ complete ps4os system in one app. It boots to a desktop and stays on the TV
 until you close it (PS button -> Close Application). It does not exit by
 itself. The **ps4os** boot app starts it for you.
 
-What is inside:
+What is inside (version 0.3.0):
+- Full PS4 screen: the UI is drawn on a 640x360 frame and shown on the
+  whole 1920x1080 screen (exact 3x scale, no black bars).
 - Boot screen: ps4os logo, boot log, progress bar.
-- Desktop: top panel (real clock HH:MM and FPS counter), 5 icons, status bar.
+- Desktop: top panel (real clock HH:MM, FPS counter, hint), 5 icons, a
+  taskbar at the bottom. Dark blue dithered wallpaper.
+- Taskbar: Start button on the left, a button for every open window
+  (click: focus, click again: minimize, click when minimized: restore),
+  RAM usage on the right.
+- Start menu: click **ps4os** on the taskbar (or press OPTIONS on the
+  DualShock 4) to open it. Items: Terminal, Files, Tasks, Settings,
+  About ps4os.
+- Windows: move a window by holding X on its title bar and moving the
+  stick. `+` maximizes and restores it. The bottom-right grip resizes it.
+  Red `x` closes it. O closes the window under the pointer.
 - Terminal: interactive shell with an in-RAM filesystem. Press Triangle
   (or click the Terminal) to open the on-screen keyboard: d-pad/stick moves,
   X types, O closes the keyboard, OK runs the command, SHIFT gives capitals.
@@ -154,7 +166,8 @@ What is inside:
 - Tasks: live task list (desktop, terminal, files, workers), switches,
   uptime, FPS.
 - Settings: cursor speed (slow/normal/fast), clock offset UTC+/-N,
-  FPS display on/off. Click a line to change it.
+  FPS display on/off. Click a line to change it. Saved in
+  `/data/ps4os_settings.conf` and loaded again at the next start.
 - About: version and console information.
 
 Install (same steps as the other fake PKGs):

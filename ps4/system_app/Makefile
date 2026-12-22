@@ -2,7 +2,7 @@
 # Needs OO_PS4_TOOLCHAIN pointing to the OpenOrbis PS4 toolchain (see README.md).
 
 TITLE      := ps4os System
-VERSION    := 0.20
+VERSION    := 0.30
 # TITLE_ID must be 4 uppercase letters then 5 digits.
 TITLE_ID   := PSYS00001
 CONTENT_ID := IV0000-PSYS00001_00-PS4OSSYSTEM00000
