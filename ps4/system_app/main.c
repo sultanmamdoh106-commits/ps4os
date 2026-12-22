@@ -9,7 +9,17 @@
  *     close windows
  *   - Terminal: interactive shell on an in-RAM filesystem, typed with an
  *     on-screen keyboard (DualShock 4)
- *   - Files: browse the filesystem, open directories and files
+ *   - Files: browse the REAL PS4 filesystem (/data, /mnt, /app0, USB drives)
+ *     with libkernel open/getdents/read; open directories and text files
+ *   - App files: drop files in /data/ps4os/apps; each file becomes a desktop
+ *     icon. File format:
+ *         name=My app
+ *         open=about            (built in: term files tasks settings about
+ *                                calc clock snake)
+ *         title=PSYS00002       (any installed PS4 app/game title id)
+ *     The system rescans the folder every few seconds.
+ *   - Boot script: /data/ps4os/boot.rc runs shell commands at boot
+ *     (one command per line, e.g. "open files").
  *   - Tasks: live task list (desktop, terminal, files, workers)
  *   - Settings: cursor speed, clock UTC offset, FPS display. Saved in
  *     /data/ps4os_settings.conf.
@@ -34,6 +44,10 @@
 
 #include <stdbool.h>
 
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+
 #include <orbis/Keyboard.h>
 #include <orbis/Pad.h>
 #include <orbis/Rtc.h>
@@ -50,7 +64,7 @@
 
 #include "font.h"
 
-#define VERSION_STR "0.5.0"
+#define VERSION_STR "0.6.0"
 
 #define LOGFILE "/data/ps4os.log"
 #define SETTINGS_FILE "/data/ps4os_settings.conf"
@@ -322,6 +336,196 @@ static void settings_load(void) {
     fclose(f);
     log_line("settings loaded (%d values): speed=%d tz=%d show_fps=%d",
              values, g_cursor_speed, g_tz, g_show_fps);
+}
+
+/* ---- real filesystem (libkernel: open / getdents / read / stat) ----
+ * libc opendir()/readdir() crashed in an earlier build, so the directory
+ * listing uses the kernel calls directly. The root "/" is virtual: it only
+ * shows the places an app may read (/data, /mnt, /app0).
+ */
+
+#define VFS_MAX 24
+#define VFS_NAME 48
+#define VFS_DIR 1
+#define VFS_FILE 2
+
+typedef struct {
+    char name[VFS_NAME];
+    unsigned long size;
+    int type;
+} VfsEnt;
+
+typedef struct {
+    unsigned int d_fileno;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    unsigned char d_namlen;
+    char d_name[256];
+} P4Dirent;
+
+static const char *VFS_ROOTS[3] = {"data", "mnt", "app0"};
+
+static int vfs_type(const char *path) {
+    OrbisKernelStat st;
+    memset(&st, 0, sizeof(st));
+    if (sceKernelStat(path, &st) != 0) return 0;
+    return S_ISDIR(st.st_mode) ? VFS_DIR : VFS_FILE;
+}
+
+static int vfs_list(const char *path, VfsEnt *out, int max) {
+    if (strcmp(path, "/") == 0) {
+        int n = 0;
+        for (int i = 0; i < 3 && n < max; i++) {
+            memset(&out[n], 0, sizeof(out[n]));
+            strncpy(out[n].name, VFS_ROOTS[i], VFS_NAME - 1);
+            out[n].type = VFS_DIR;
+            n++;
+        }
+        return n;
+    }
+    int fd = sceKernelOpen(path, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) return -1;
+    static char buf[4096];
+    int n = 0;
+    for (int loops = 0; loops < 32; loops++) {
+        int r = sceKernelGetdents(fd, buf, (int)sizeof(buf));
+        if (r <= 0) break;
+        int off = 0;
+        while (off + 8 <= r) {
+            P4Dirent *de = (P4Dirent *)(buf + off);
+            if (de->d_reclen < 8) break;
+            int nl = de->d_namlen;
+            if (nl <= 0 || nl > de->d_reclen - 8) nl = (int)strlen(de->d_name);
+            int skip = (nl == 1 && de->d_name[0] == '.') ||
+                       (nl == 2 && de->d_name[0] == '.' && de->d_name[1] == '.');
+            if (nl > 0 && !skip && n < max) {
+                int c = nl < VFS_NAME - 1 ? nl : VFS_NAME - 1;
+                memset(&out[n], 0, sizeof(out[n]));
+                memcpy(out[n].name, de->d_name, (size_t)c);
+                out[n].name[c] = 0;
+                char full[192];
+                if (strcmp(path, "/") == 0) snprintf(full, sizeof(full), "/%s", out[n].name);
+                else snprintf(full, sizeof(full), "%s/%s", path, out[n].name);
+                int t = vfs_type(full);
+                if (t == VFS_DIR || de->d_type == 4) out[n].type = VFS_DIR;
+                else out[n].type = VFS_FILE;
+                n++;
+            }
+            off += de->d_reclen;
+        }
+    }
+    sceKernelClose(fd);
+    return n;
+}
+
+/* Read up to size-1 bytes of a file as text. Returns length or -1. */
+static int vfs_read(const char *path, char *buf, int size) {
+    if (size < 1) return -1;
+    int fd = sceKernelOpen(path, O_RDONLY, 0);
+    if (fd < 0) return -1;
+    int r = (int)sceKernelRead(fd, buf, (size_t)(size - 1));
+    sceKernelClose(fd);
+    if (r < 0) r = 0;
+    buf[r] = 0;
+    return r;
+}
+
+static void vfs_join(const char *dir, const char *name, char *out, int n) {
+    if (strcmp(dir, "/") == 0) snprintf(out, (size_t)n, "/%s", name);
+    else snprintf(out, (size_t)n, "%s/%s", dir, name);
+}
+
+static void vfs_parent(const char *path, char *out, int n) {
+    if (strcmp(path, "/") == 0) { snprintf(out, (size_t)n, "/"); return; }
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path) { snprintf(out, (size_t)n, "/"); return; }
+    int l = (int)(slash - path);
+    if (l >= n) l = n - 1;
+    memcpy(out, path, (size_t)l);
+    out[l] = 0;
+}
+
+static void vfs_mkdir(const char *path) {
+    sceKernelMkdir(path, (OrbisKernelMode)0777);
+}
+
+/* ---- file apps: /data/ps4os/apps files -> desktop icons ---- */
+
+#define FAPP_MAX 8
+typedef struct {
+    char name[24];
+    char kind;       /* 'o' built in app, 't' installed title id */
+    char value[48];
+} FileApp;
+
+static FileApp FAPPS[FAPP_MAX];
+static int FAPP_N = 0;
+
+static void fapps_scan(void) {
+    FAPP_N = 0;
+    VfsEnt ents[VFS_MAX];
+    int n = vfs_list("/data/ps4os/apps", ents, VFS_MAX);
+    if (n < 0) return;
+    for (int i = 0; i < n && FAPP_N < FAPP_MAX; i++) {
+        if (ents[i].type != VFS_FILE) continue;
+        char full[192];
+        snprintf(full, sizeof(full), "/data/ps4os/apps/%s", ents[i].name);
+        char buf[400];
+        if (vfs_read(full, buf, (int)sizeof(buf)) <= 0) continue;
+        FileApp *a = &FAPPS[FAPP_N];
+        memset(a, 0, sizeof(*a));
+        strncpy(a->name, ents[i].name, sizeof(a->name) - 1);
+        char *dot = strrchr(a->name, '.');
+        if (dot && dot != a->name) *dot = 0;
+        const char *p = buf;
+        while (*p) {
+            const char *eol = strchr(p, '\n');
+            int ll = eol ? (int)(eol - p) : (int)strlen(p);
+            char ln[80];
+            if (ll > (int)sizeof(ln) - 1) ll = (int)sizeof(ln) - 1;
+            memcpy(ln, p, (size_t)ll);
+            ln[ll] = 0;
+            while (ll > 0 && (ln[ll - 1] == '\r' || ln[ll - 1] == ' ' || ln[ll - 1] == '\t')) ln[--ll] = 0;
+            if (strncmp(ln, "name=", 5) == 0 && ln[5]) {
+                strncpy(a->name, ln + 5, sizeof(a->name) - 1);
+                a->name[sizeof(a->name) - 1] = 0;
+            } else if (strncmp(ln, "open=", 5) == 0) {
+                a->kind = 'o';
+                strncpy(a->value, ln + 5, sizeof(a->value) - 1);
+                a->value[sizeof(a->value) - 1] = 0;
+            } else if (strncmp(ln, "title=", 6) == 0) {
+                a->kind = 't';
+                strncpy(a->value, ln + 6, sizeof(a->value) - 1);
+                a->value[sizeof(a->value) - 1] = 0;
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+        if (a->kind == 0 || !a->value[0]) continue;
+        FAPP_N++;
+    }
+    log_line("apps: %d file apps in /data/ps4os/apps", FAPP_N);
+}
+
+/* Make the folders and an example app once, so the format is on the PS4. */
+static void fapps_setup(void) {
+    vfs_mkdir("/data/ps4os");
+    vfs_mkdir("/data/ps4os/apps");
+    VfsEnt tmp[4];
+    int n = vfs_list("/data/ps4os/apps", tmp, 4);
+    if (n == 0) {
+        FILE *f = fopen("/data/ps4os/apps/example.app", "w");
+        if (f) {
+            fprintf(f, "name=About ps4os\nopen=about\n");
+            fclose(f);
+        }
+        FILE *b = fopen("/data/ps4os/boot.rc", "w");
+        if (b) {
+            fprintf(b, "# ps4os boot script: one shell command per line\n# open files\n");
+            fclose(b);
+        }
+    }
+    fapps_scan();
 }
 
 /* ---- RamFS: in-memory filesystem (32 nodes, 24-char names, 2 KiB files) ---- */
@@ -1040,9 +1244,21 @@ static int DRAG_OX = 0;
 static int DRAG_OY = 0;
 static int g_kb_ok = 0, g_mouse_ok = 0; /* usb keyboard / mouse seen */
 
-/* files app state */
-static int FILE_CWD = 0;
-static int FILE_VIEW = -1;
+/* files app state (real filesystem) */
+static char FILE_PATH[160] = "/data";
+static VfsEnt FILE_ENTS[VFS_MAX];
+static int FILE_N = 0;
+static char FILE_TXT[1500];
+static int FILE_TXT_LEN = 0;
+static int FILE_VIEW = 0; /* 1 = text view */
+
+static void files_refresh(void) {
+    FILE_VIEW = 0;
+    int n = vfs_list(FILE_PATH, FILE_ENTS, VFS_MAX);
+    if (n < 0) n = 0;
+    FILE_N = n;
+    log_line("files: %s -> %d entries", FILE_PATH, n);
+}
 
 /* calculator app state */
 static char CALC_ENTRY[20] = "0";
@@ -1438,8 +1654,31 @@ static void draw_icon(int ix, int iy, int kind, const char *label) {
     text(ix + s / 2 - lw / 2, iy + s + 6, label, LGRAY);
 }
 
+static void fapp_icon_pos(int i, int *px, int *py) {
+    *px = 234 + (i / 4) * 106;
+    *py = 34 + (i % 4) * 64;
+}
+
+static void draw_fapp_icon(int i) {
+    int px, py;
+    fapp_icon_pos(i, &px, &py);
+    int s = ICON_BOX;
+    fill_rect(px, py, s, s, FAPPS[i].kind == 't' ? TITLE : PANEL);
+    rect(px, py, s, s, PANEL_HI);
+    if (FAPPS[i].kind == 't') {
+        fill_rect(px + 12, py + 9, 4, 16, ACCENT);
+        fill_rect(px + 16, py + 11, 4, 12, ACCENT);
+        fill_rect(px + 20, py + 13, 3, 8, ACCENT);
+    } else {
+        text(px + 9, py + 13, ">_", ACCENT);
+    }
+    int lw = text_width(FAPPS[i].name);
+    text_clip(px + s / 2 - lw / 2, py + s + 6, FAPPS[i].name, 96, LGRAY);
+}
+
 static void draw_icons(void) {
     for (int k = 0; k < WIN_COUNT; k++) draw_icon(ICON_POS[k][0], ICON_POS[k][1], k, ICON_LABELS[k]);
+    for (int i = 0; i < FAPP_N; i++) draw_fapp_icon(i);
 }
 
 /* ---- drawing: window contents ---- */
@@ -1474,21 +1713,24 @@ static int files_body(Win w) {
 static void draw_files_win(Win w) {
     fill_rect(w.x + 1, w.y + TITLEBAR_H, w.w - 2, w.h - TITLEBAR_H - 1, WIN);
     int x = w.x + 8, y = files_body(w);
-    if (FILE_VIEW >= 0) {
-        int len = RFS[FILE_VIEW].len;
-        if (len > RFS_DATA) len = RFS_DATA;
+    if (FILE_VIEW) {
         int cols = (w.w - 16) / 6;
         if (cols < 1) cols = 1;
         int rows = (w.h - 46) / 12;
         if (rows < 1) rows = 1;
+        if (FILE_TXT_LEN == 0) {
+            text(x, y, "(empty file)", DGRAY);
+            return;
+        }
         int r = 0, c = 0;
-        for (int i = 0; i < len && r < rows; i++) {
-            char ch = RFS_BUF[FILE_VIEW][i];
+        for (int i = 0; i < FILE_TXT_LEN && r < rows; i++) {
+            char ch = FILE_TXT[i];
             if (ch == '\n') {
                 r++;
                 c = 0;
                 continue;
             }
+            if (ch == '\t') ch = ' ';
             if (ch < 0x20 || ch >= 0x7f) ch = '?';
             put_char(x + c * 6, y + r * 12, (unsigned char)ch, INK);
             c++;
@@ -1499,27 +1741,21 @@ static void draw_files_win(Win w) {
         }
         return;
     }
-    int count = 0;
-    for (int i = 0; ; i++) {
-        int c = rfs_nth_child(FILE_CWD, i);
-        if (c < 0) break;
-        count++;
-    }
     int rows = (w.h - 40) / 12;
     if (rows < 1) rows = 1;
     int row = 0;
-    if (FILE_CWD != 0) {
+    if (strcmp(FILE_PATH, "/") != 0) {
         text(x, y + row * 12, "..", DGRAY);
         row++;
     }
-    for (int i = 0; i < count && row < rows; i++) {
-        int c = rfs_nth_child(FILE_CWD, i);
-        char name[RFS_NAME + 2];
-        snprintf(name, sizeof(name), "%s%s", rfs_name(c), rfs_is_dir(c) ? "/" : "");
-        text(x, y + row * 12, name, rfs_is_dir(c) ? TITLE : INK);
+    for (int i = 0; i < FILE_N && row < rows; i++) {
+        VfsEnt *e = &FILE_ENTS[i];
+        char name[VFS_NAME + 2];
+        snprintf(name, sizeof(name), "%s%s", e->name, e->type == VFS_DIR ? "/" : "");
+        text_clip(x, y + row * 12, name, w.w - 16, e->type == VFS_DIR ? TITLE : INK);
         row++;
     }
-    if (count == 0 && FILE_CWD == 0) text(x, y, "(empty)", DGRAY);
+    if (FILE_N == 0 && row == 0) text(x, y, "(empty)", DGRAY);
 }
 
 static void draw_tasks_win(Win w) {
@@ -1579,20 +1815,14 @@ static void draw_about_win(Win w) {
     text(x, y, "ps4os " VERSION_STR, ACCENT); y += 18;
     text(x, y, "PS4 port - full system", INK); y += 16;
     text(x, y, "desktop, taskbar, start menu", INK); y += 16;
-    text(x, y, "shell + ramfs + tasks", INK); y += 16;
+    text(x, y, "real files + app files", INK); y += 16;
     text(x, y, "PS4 Slim fw 9.00", INK);
 }
 
 static const char *icon_title(int k) {
-    static char file_title[64];
+    static char file_title[96];
     if (k == K_FILES) {
-        if (FILE_VIEW >= 0) {
-            snprintf(file_title, sizeof(file_title), "Files - %s", rfs_name(FILE_VIEW));
-        } else {
-            char p[48];
-            rfs_path(FILE_CWD, p, sizeof(p));
-            snprintf(file_title, sizeof(file_title), "Files - %s", p);
-        }
+        snprintf(file_title, sizeof(file_title), "Files - %s%s", FILE_PATH, FILE_VIEW ? " (view)" : "");
         return file_title;
     }
     return WINS[k].title;
@@ -1863,8 +2093,9 @@ static void open_window(int k) {
         WINS[k] = DEFAULT_WINS[k];
         WINS[k].open = 1;
         if (k == K_FILES) {
-            FILE_CWD = 0;
-            FILE_VIEW = -1;
+            strcpy(FILE_PATH, "/data");
+            files_refresh();
+            fapps_scan();
         }
         if (k == K_GAME) snk_reset();
     }
@@ -1875,8 +2106,8 @@ static void open_window(int k) {
 
 static void files_click(int k, int mx, int my) {
     Win w = WINS[k];
-    if (FILE_VIEW >= 0) {
-        FILE_VIEW = -1;
+    if (FILE_VIEW) {
+        FILE_VIEW = 0;
         return;
     }
     int x = w.x + 8, y = files_body(w);
@@ -1886,20 +2117,79 @@ static void files_click(int k, int mx, int my) {
     int row = (my - y) / 12;
     if (row < 0 || row > rows) return;
     int r = 0;
-    if (FILE_CWD != 0) {
+    if (strcmp(FILE_PATH, "/") != 0) {
         if (row == 0) {
-            FILE_CWD = rfs_parent(FILE_CWD);
+            char up[160];
+            vfs_parent(FILE_PATH, up, sizeof(up));
+            strncpy(FILE_PATH, up, sizeof(FILE_PATH) - 1);
+            FILE_PATH[sizeof(FILE_PATH) - 1] = 0;
+            files_refresh();
             return;
         }
         r = 1;
     }
-    int c = rfs_nth_child(FILE_CWD, row - r);
-    if (c < 0) return;
-    if (rfs_is_dir(c)) {
-        FILE_CWD = c;
-        FILE_VIEW = -1;
+    int idx = row - r;
+    if (idx < 0 || idx >= FILE_N) return;
+    VfsEnt *e = &FILE_ENTS[idx];
+    char full[192];
+    vfs_join(FILE_PATH, e->name, full, sizeof(full));
+    if (e->type == VFS_DIR || vfs_type(full) == VFS_DIR) {
+        strncpy(FILE_PATH, full, sizeof(FILE_PATH) - 1);
+        FILE_PATH[sizeof(FILE_PATH) - 1] = 0;
+        files_refresh();
     } else {
-        FILE_VIEW = c;
+        int n = vfs_read(full, FILE_TXT, (int)sizeof(FILE_TXT));
+        if (n < 0) n = 0;
+        FILE_TXT_LEN = n;
+        FILE_VIEW = 1;
+        log_line("files: open %s (%d bytes)", full, n);
+    }
+}
+
+/* ---- file app launch ---- */
+
+static void launch_title(const char *title_id); /* defined below (GoldHEN + LncUtil) */
+
+static void fapp_launch(int i) {
+    if (i < 0 || i >= FAPP_N) return;
+    log_line("app: launch '%s' (%c %s)", FAPPS[i].name, FAPPS[i].kind, FAPPS[i].value);
+    if (FAPPS[i].kind == 'o') {
+        static const char *names[8] = {"term", "files", "tasks", "settings", "about",
+                                       "calc", "clock", "snake"};
+        for (int k = 0; k < 8; k++) {
+            if (strcmp(FAPPS[i].value, names[k]) == 0) {
+                open_window(k);
+                return;
+            }
+        }
+        notify("ps4os: unknown app in file");
+    } else {
+        launch_title(FAPPS[i].value);
+    }
+}
+
+/* Run /data/ps4os/boot.rc: one shell command per line. */
+static void boot_rc_run(void) {
+    static char buf[512];
+    int n = vfs_read("/data/ps4os/boot.rc", buf, (int)sizeof(buf));
+    if (n <= 0) return;
+    log_line("boot.rc: %d bytes", n);
+    char line[80];
+    int li = 0;
+    for (int i = 0; i <= n; i++) {
+        char c = (i < n) ? buf[i] : '\n';
+        if (c == '\r') continue;
+        if (c == '\n') {
+            line[li] = 0;
+            while (li > 0 && line[li - 1] == ' ') line[--li] = 0;
+            if (li > 0 && line[0] != '#') {
+                log_line("boot.rc: run '%s'", line);
+                exec_line(line);
+            }
+            li = 0;
+        } else if (li < (int)sizeof(line) - 1) {
+            line[li++] = c;
+        }
     }
 }
 
@@ -2041,6 +2331,14 @@ static void press_at(int mx, int my) {
         int ix = ICON_POS[i][0], iy = ICON_POS[i][1];
         if (mx >= ix && mx < ix + ICON_BOX && my >= iy && my < iy + ICON_BOX + 14) {
             open_window(i);
+            return;
+        }
+    }
+    for (int i = 0; i < FAPP_N; i++) {
+        int px, py;
+        fapp_icon_pos(i, &px, &py);
+        if (mx >= px && mx < px + ICON_BOX && my >= py && my < py + ICON_BOX + 14) {
+            fapp_launch(i);
             return;
         }
     }
@@ -2266,6 +2564,80 @@ typedef struct {
 } MouseData;
 
 static int32_t g_user = -1;
+
+/* ---- start an installed PS4 app from a desktop icon ----
+ * The launch service only accepts a call from a system process. The boot app
+ * uses GoldHEN's jailbreak (syscall 500, command 2) for this; the same trick
+ * is used here, only when the user clicks a title app icon.
+ */
+
+extern int32_t sceLncUtilInitialize(void);
+extern int32_t sceLncUtilSetAppFocus(uint32_t app_id, int32_t flag);
+
+typedef struct {
+    uint32_t cr_uid, cr_ruid, cr_rgid, cr_groups;
+    uint64_t cr_paid, cr_caps[2];
+    void *cr_prison, *fd_cdir, *fd_jdir, *fd_rdir;
+} jailbreak_backup_t;
+
+static long goldhen_sdk_cmd(uint64_t cmd, void *data, int *error) {
+    long ret;
+    unsigned char failed;
+    __asm__ volatile("syscall\n\tsetc %1"
+                     : "=a"(ret), "=q"(failed)
+                     : "a"(0L), "D"(500L), "S"(cmd), "d"(data)
+                     : "rcx", "r8", "r9", "r10", "r11", "memory", "cc");
+    *error = failed ? (int)ret : 0;
+    return failed ? -1 : ret;
+}
+
+static int goldhen_jailbreak(void) {
+    static jailbreak_backup_t backup;
+    struct sigaction ignore;
+    int error = 0;
+    memset(&ignore, 0, sizeof(ignore));
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGSYS, &ignore, NULL);
+    memset(&backup, 0, sizeof(backup));
+    long rc = goldhen_sdk_cmd(2, &backup, &error);
+    log_line("goldhen jailbreak (cmd 2) -> %ld errno=%d", rc, error);
+    return (rc == 0 && error == 0) ? 0 : -1;
+}
+
+static int g_lnc_ready = 0;
+
+static void launch_title(const char *title_id) {
+    char msg[96];
+    if (strlen(title_id) != 9) {
+        notify("ps4os: bad title id in app file");
+        return;
+    }
+    if (!g_lnc_ready) {
+        int32_t ir = sceLncUtilInitialize();
+        log_line("sceLncUtilInitialize -> 0x%08x", (unsigned)ir);
+        goldhen_jailbreak();
+        g_lnc_ready = 1;
+    }
+    LncAppParam param;
+    memset(&param, 0, sizeof(param));
+    param.size = sizeof(param);
+    param.user_id = (uint32_t)(g_user >= 0 ? g_user : 0);
+    param.app_opt = 0;
+    param.crash_report = 0;
+    param.LaunchAppCheck_flag = LaunchApp_SkipSystemUpdate;
+    int32_t rc = sceLncUtilLaunchApp(title_id, NULL, &param);
+    log_line("sceLncUtilLaunchApp(%s) -> 0x%08x", title_id, (unsigned)rc);
+    if (rc >= 0) {
+        sceLncUtilSetAppFocus((uint32_t)rc, 0);
+        notify("ps4os: starting app");
+    } else if ((uint32_t)rc == 0x80940010u) {
+        notify("ps4os: starting app");
+    } else {
+        snprintf(msg, sizeof(msg), "ps4os: cannot start %s (0x%08x)", title_id, (unsigned)rc);
+        notify(msg);
+    }
+}
+
 static int kb_handles[8], kb_count = 0, kb_active = -1;
 static int mouse_handles[8], mouse_count = 0, mouse_active = -1;
 static uint8_t KB_PREV[128];
@@ -2695,6 +3067,7 @@ int main(void) {
 
     int pad = open_pad();
     usb_input_init(g_user);
+    fapps_setup();
 
     screen_t s;
     if (init_screen(&s) != 0) {
@@ -2717,6 +3090,9 @@ int main(void) {
         frame = f + 1;
     }
 
+    /* run the boot script /data/ps4os/boot.rc before the desktop is shown */
+    boot_rc_run();
+
     /* first desktop frame: force full copy */
     memset(SHOWN, 0xFF, sizeof(SHOWN));
     draw_scene();
@@ -2731,6 +3107,7 @@ int main(void) {
 
     uint32_t prev_buttons = 0;
     int flip_warned = 0;
+    int scan_tick = 0;
 
     for (;;) {
         /* time / fps */
@@ -2747,6 +3124,12 @@ int main(void) {
         handle_pad(pad, &prev_buttons);
         kb_update();
         mouse_update();
+
+        /* look again in /data/ps4os/apps about every 5 seconds */
+        if (++scan_tick >= 300) {
+            scan_tick = 0;
+            fapps_scan();
+        }
 
         tasks_tick();
         if (WINS[K_GAME].open && !WINS[K_GAME].min && SNK_STATE == 1) {

@@ -140,7 +140,7 @@ complete ps4os system in one app. It boots to a desktop and stays on the TV
 until you close it (PS button -> Close Application). It does not exit by
 itself. The **ps4os** boot app starts it for you.
 
-What is inside (version 0.5.0):
+What is inside (version 0.6.0):
 - Full PS4 screen: the UI is drawn on a 640x360 frame and shown on the
   whole 1920x1080 screen (exact 3x scale, no black bars).
 - Boot screen: ps4os logo, boot log, progress bar.
@@ -180,8 +180,33 @@ What is inside (version 0.5.0):
   Enter/Space in Snake, F1 or Menu toggles the Start menu, Esc closes
   the on-screen keyboard or the Start menu. The taskbar shows `kbd` and
   `mouse` in green when they gave data.
-- Files: browse the filesystem; click a folder to enter it, click a file to
-  read it, click ".." to go up.
+- Files: browse the REAL PS4 filesystem with the kernel calls
+  (sceKernelOpen / sceKernelGetdents / sceKernelRead / sceKernelStat).
+  The root shows `/data`, `/mnt` (USB drives: usb0, usb1, ext0 ...) and
+  `/app0`. Click a folder to enter it, click a text file to read it (first
+  1.5 KB), click ".." to go up. This reads the same files you put on the
+  console or on a USB drive.
+- App files: the folder `/data/ps4os/apps` holds the desktop apps as plain
+  files. At boot, and again about every 5 seconds, the system reads the
+  folder and puts one icon per file on the desktop (right side). File
+  format (plain text, one `key=value` per line):
+
+  ```
+  name=My app            (icon label, optional)
+  open=about             (a built-in window: term files tasks settings
+                          about calc clock snake)
+  title=PSYS00002        (or: an installed PS4 app/game title id)
+  ```
+
+  A file with `title=` starts that installed title with the launch service
+  (GoldHEN jailbreak + sceLncUtilLaunchApp, the same calls the boot app
+  uses). The first start writes `/data/ps4os/apps/example.app`
+  (`name=About ps4os` / `open=about`) so you can see the format on the PS4
+  and copy it. Drop your own files there with FTP or a USB drive.
+- Boot script: `/data/ps4os/boot.rc` holds shell commands, one per line
+  (`#` starts a comment). The system runs them at boot, before the desktop
+  is shown, for example `open files` or `open term`. The first start writes
+  a template file.
 - Tasks: live task list (desktop, terminal, files, workers), switches,
   uptime, FPS.
 - Settings: cursor speed (slow/normal/fast), clock offset UTC+/-N,
