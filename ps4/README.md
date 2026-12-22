@@ -106,6 +106,15 @@ python3 send_to_ps4.py 192.168.100.10 --log
 (top panel, icons, windows, cursor) and **stays on the TV** until you close
 it (PS button -> Close Application). It does not exit by itself.
 
+Controls (DualShock 4):
+- Left stick / D-pad: move the mouse pointer.
+- X (cross): click. Opens/focuses an app icon, focuses a window, or closes a
+  window with its red x.
+- O (circle): close the window under the pointer.
+
+Only changed areas of the 320x200 frame are copied to the VideoOut buffers,
+so moving the pointer runs at about 60 FPS.
+
 1. Put the PKG on the PS4 with FTP:
 
 ```bash

@@ -5,6 +5,15 @@
  * cursor), but built as a fake-signed application so the app owns the PS4
  * display (foreground VideoOut).
  *
+ * Controls (DualShock 4):
+ *   left stick / d-pad : move the mouse pointer
+ *   X (cross)          : click: focus a window, close it with its red x,
+ *                        open/focus an app icon
+ *   O (circle)         : close the window under the pointer
+ *
+ * Only changed areas are copied to the VideoOut buffers, so moving the
+ * pointer runs at about 60 FPS.
+ *
  * It stays on the TV until the user closes it (PS button -> Close
  * Application). It does not exit by itself.
  *
@@ -16,9 +25,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <orbis/Pad.h>
 #include <orbis/SystemService.h>
+#include <orbis/UserService.h>
 #include <orbis/VideoOut.h>
 #include <orbis/_types/kernel.h>
+#include <orbis/_types/pad.h>
+#include <orbis/_types/user.h>
 #include <orbis/_types/video.h>
 #include <orbis/libkernel.h>
 
@@ -367,6 +380,9 @@ static void draw_cursor(int mx, int my) {
     }
 }
 
+static int MOUSE_X = W / 2;
+static int MOUSE_Y = H / 2;
+
 static void draw_scene(void) {
     clearbuf(BG);
     /* darker band at bottom of wallpaper */
@@ -378,7 +394,66 @@ static void draw_scene(void) {
         if (WINS[k].open) draw_window(k);
     }
     draw_panel();
-    draw_cursor(W/2, H/2);
+    draw_cursor(MOUSE_X, MOUSE_Y);
+}
+
+/* ---- window / icon interaction ---- */
+
+static int window_at(int mx, int my) {
+    /* topmost first: last entry in ZORDER is drawn last (in front) */
+    for (int i = WIN_COUNT - 1; i >= 0; i--) {
+        int k = ZORDER[i];
+        if (!WINS[k].open) continue;
+        Win *w = &WINS[k];
+        if (mx >= w->x && mx < w->x + w->w && my >= w->y && my < w->y + w->h) return k;
+    }
+    return -1;
+}
+
+static void bring_to_front(int k) {
+    int pos = -1;
+    for (int i = 0; i < WIN_COUNT; i++) {
+        if (ZORDER[i] == k) { pos = i; break; }
+    }
+    if (pos < 0) return;
+    for (int i = pos; i < WIN_COUNT - 1; i++) ZORDER[i] = ZORDER[i + 1];
+    ZORDER[WIN_COUNT - 1] = k;
+    FOCUS = k;
+}
+
+static void close_window(int k) {
+    WINS[k].open = 0;
+    if (FOCUS == k) {
+        for (int i = WIN_COUNT - 1; i >= 0; i--) {
+            int j = ZORDER[i];
+            if (WINS[j].open) { FOCUS = j; break; }
+        }
+    }
+}
+
+static void click_at(int mx, int my) {
+    int k = window_at(mx, my);
+    if (k >= 0) {
+        Win w = WINS[k];
+        /* close button (red square with x) at the top right of the title bar */
+        if (mx >= w.x + w.w - 11 && mx < w.x + w.w - 3 && my >= w.y + 3 && my < w.y + 11) {
+            close_window(k);
+        } else {
+            bring_to_front(k);
+        }
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        int ix = ICON_POS[i][0], iy = ICON_POS[i][1];
+        if (mx >= ix && mx < ix + 24 && my >= iy && my < iy + 34) {
+            if (!WINS[i].open) {
+                WINS[i] = DEFAULT_WINS[i];
+                WINS[i].open = 1;
+            }
+            bring_to_front(i);
+            return;
+        }
+    }
 }
 
 /* ---- screen / VideoOut ---- */
@@ -393,8 +468,10 @@ typedef struct {
     uint32_t *buffers[BUFFER_COUNT];
     uint32_t width;
     uint32_t height;
-    int bg_done[BUFFER_COUNT];
 } screen_t;
+
+/* last frame copied to the VideoOut buffers (for dirty rectangle tracking) */
+static uint8_t SHOWN[W * H];
 
 static size_t align_up(size_t value, size_t alignment) {
     size_t rem = value % alignment;
@@ -494,17 +571,17 @@ static void shutdown_screen(screen_t *s) {
     if (s->dmem >= 0 && s->mapped_size) sceKernelReleaseDirectMemory(s->dmem, s->mapped_size);
 }
 
-/* Copy the 320x200 back buffer into the VideoOut buffer, scaled and centered. */
-static void present(screen_t *s, int index) {
+/* Copy rectangle [rx0,rx1) x [ry0,ry1) of the 320x200 back buffer into a
+   VideoOut buffer, scaled and centered. */
+static void blit_rect(screen_t *s, int index, int rx0, int ry0, int rx1, int ry1) {
     uint32_t *buf = s->buffers[index];
     uint32_t outw = s->width, outh = s->height;
 
-    if (!s->bg_done[index]) {
-        uint32_t bg = PALETTE_RGB[BG];
-        size_t total = (size_t)outw * outh;
-        for (size_t i = 0; i < total; i++) buf[i] = bg;
-        s->bg_done[index] = 1;
-    }
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < 0) ry0 = 0;
+    if (rx1 > W) rx1 = W;
+    if (ry1 > H) ry1 = H;
+    if (rx0 >= rx1 || ry0 >= ry1) return;
 
     int scale = (int)(outw / W);
     int sy = (int)(outh / H);
@@ -517,8 +594,8 @@ static void present(screen_t *s, int index) {
     if (offx < 0) offx = 0;
     if (offy < 0) offy = 0;
 
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
+    for (int y = ry0; y < ry1; y++) {
+        for (int x = rx0; x < rx1; x++) {
             uint32_t color = PALETTE_RGB[BACK[y * W + x]];
             for (int dy = 0; dy < scale; dy++) {
                 uint32_t *row = buf + (offy + y * scale + dy) * outw + offx + x * scale;
@@ -526,6 +603,42 @@ static void present(screen_t *s, int index) {
             }
         }
     }
+}
+
+/* ---- controller ---- */
+
+static int open_pad(void) {
+    OrbisUserServiceInitializeParams up;
+    memset(&up, 0, sizeof(up));
+    up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+    sceUserServiceInitialize(&up);
+    int32_t user = -1;
+    int ur = sceUserServiceGetInitialUser(&user);
+    log_line("initial user -> 0x%x (user=%d)", (unsigned)ur, user);
+    int pr = scePadInit();
+    log_line("PadInit -> 0x%x", (unsigned)pr);
+    int pad = scePadOpen(user, 0, 0, 0);
+    log_line("PadOpen -> %d (0x%x)", pad, (unsigned)pad);
+    return pad;
+}
+
+static void move_pointer(int lx, int ly, uint32_t buttons) {
+    const int dz = 32;
+    int stepx = 0, stepy = 0;
+    if (lx < 128 - dz) stepx = -(((128 - dz) - lx) / 24 + 1);
+    else if (lx > 128 + dz) stepx = ((lx - (128 + dz)) / 24 + 1);
+    if (ly < 128 - dz) stepy = -(((128 - dz) - ly) / 24 + 1);
+    else if (ly > 128 + dz) stepy = ((ly - (128 + dz)) / 24 + 1);
+    if (buttons & ORBIS_PAD_BUTTON_LEFT) stepx -= 2;
+    if (buttons & ORBIS_PAD_BUTTON_RIGHT) stepx += 2;
+    if (buttons & ORBIS_PAD_BUTTON_UP) stepy -= 2;
+    if (buttons & ORBIS_PAD_BUTTON_DOWN) stepy += 2;
+    MOUSE_X += stepx;
+    MOUSE_Y += stepy;
+    if (MOUSE_X < 0) MOUSE_X = 0;
+    if (MOUSE_Y < 0) MOUSE_Y = 0;
+    if (MOUSE_X > W - 12) MOUSE_X = W - 12;
+    if (MOUSE_Y > H - 18) MOUSE_Y = H - 18;
 }
 
 int main(void) {
@@ -546,6 +659,8 @@ int main(void) {
     const char *prompt = "ps4os> ";
     for (const char *p = prompt; *p; p++) term_put(*p);
 
+    int pad = open_pad();
+
     screen_t s;
     if (init_screen(&s) != 0) {
         log_line("ps4os desktop app: init failed");
@@ -553,41 +668,93 @@ int main(void) {
         return 1;
     }
 
+    memset(SHOWN, 0xFF, sizeof(SHOWN)); /* nothing shown yet */
     draw_scene();
 
     /* Show the desktop until the user closes the app (PS button).
        Returning from main is not needed: the system ends the app. */
     int frame = 0;
+    uint32_t prev_buttons = 0;
+    int pad_errors = 0;
+
     for (;;) {
-        int index = frame % BUFFER_COUNT;
-        present(&s, index);
-        __sync_synchronize();
-        int r = sceVideoOutSubmitFlip(s.handle, index, FLIP_VSYNC, frame);
-        if (frame < 3 || r != 0) {
-            log_line("SubmitFlip(frame=%d, buf=%d) -> 0x%x", frame, index, (unsigned)r);
+        if (pad >= 0) {
+            OrbisPadData pd;
+            memset(&pd, 0, sizeof(pd));
+            if (scePadReadState(pad, &pd) == 0) {
+                move_pointer(pd.leftStick.x, pd.leftStick.y, pd.buttons);
+                uint32_t newly = pd.buttons & ~prev_buttons;
+                prev_buttons = pd.buttons;
+                if (newly & ORBIS_PAD_BUTTON_CROSS) {
+                    click_at(MOUSE_X + 5, MOUSE_Y + 8);
+                }
+                if (newly & ORBIS_PAD_BUTTON_CIRCLE) {
+                    int k = window_at(MOUSE_X + 5, MOUSE_Y + 8);
+                    if (k >= 0) close_window(k);
+                }
+            } else if (++pad_errors == 1) {
+                log_line("scePadReadState failed (no controller?)");
+            }
         }
-        if (r != 0) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "ps4os desktop: SubmitFlip failed (0x%x)", (unsigned)r);
-            notify(msg);
-            break;
+
+        draw_scene();
+
+        /* find the bounding box of pixels that changed since the last frame */
+        int dx0 = W, dy0 = H, dx1 = -1, dy1 = -1;
+        for (int y = 0; y < H; y++) {
+            const uint8_t *a = BACK + y * W;
+            const uint8_t *b = SHOWN + y * W;
+            for (int x = 0; x < W; x++) {
+                if (a[x] != b[x]) {
+                    if (x < dx0) dx0 = x;
+                    if (x > dx1) dx1 = x;
+                    if (y < dy0) dy0 = y;
+                    if (y > dy1) dy1 = y;
+                }
+            }
         }
-        frame++;
-        if (frame == 1) {
-            sceSystemServiceHideSplashScreen();
-            log_line("HideSplashScreen");
-        }
-        if (s.use_equeue) {
-            OrbisKernelEvent ev;
-            int out = 0;
-            OrbisKernelUseconds timeout_us = 250000; /* 0.25 s: never hang */
-            if (sceKernelWaitEqueue(s.equeue, &ev, 1, &out, &timeout_us) != 0 || out == 0) {
-                log_line("WaitEqueue timed out/failed at frame %d; switching to usleep", frame);
-                s.use_equeue = 0;
-                if (frame == 1) sceKernelUsleep(16667);
+
+        if (dx1 >= dx0) {
+            /* copy only the changed rectangle into both VideoOut buffers */
+            blit_rect(&s, 0, dx0, dy0, dx1 + 1, dy1 + 1);
+            blit_rect(&s, 1, dx0, dy0, dx1 + 1, dy1 + 1);
+            for (int y = dy0; y <= dy1; y++) {
+                memcpy(SHOWN + y * W + dx0, BACK + y * W + dx0, (size_t)(dx1 - dx0 + 1));
+            }
+
+            int index = frame & 1;
+            __sync_synchronize();
+            int r = sceVideoOutSubmitFlip(s.handle, index, FLIP_VSYNC, frame);
+            if (frame < 3 || r != 0) {
+                log_line("SubmitFlip(frame=%d, buf=%d, rect=%d,%d-%d,%d) -> 0x%x",
+                         frame, index, dx0, dy0, dx1, dy1, (unsigned)r);
+            }
+            if (r != 0) {
+                char msg[128];
+                snprintf(msg, sizeof(msg), "ps4os desktop: SubmitFlip failed (0x%x)", (unsigned)frame);
+                notify(msg);
+                break;
+            }
+            frame++;
+            if (frame == 1) {
+                sceSystemServiceHideSplashScreen();
+                log_line("HideSplashScreen");
+            }
+            if (s.use_equeue) {
+                OrbisKernelEvent ev;
+                int out = 0;
+                OrbisKernelUseconds timeout_us = 250000; /* 0.25 s: never hang */
+                if (sceKernelWaitEqueue(s.equeue, &ev, 1, &out, &timeout_us) != 0 || out == 0) {
+                    log_line("WaitEqueue timed out/failed at frame %d; switching to usleep", frame);
+                    s.use_equeue = 0;
+                    sceKernelUsleep(16667);
+                }
+            } else {
+                sceKernelUsleep(16667);
             }
         } else {
-            sceKernelUsleep(16667);
+            /* nothing changed: no flip needed, just poll input again */
+            sceKernelUsleep(8000);
         }
     }
 
