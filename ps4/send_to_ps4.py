@@ -123,7 +123,7 @@ DESKTOP_APP = {
 SYSTEM_APP = {
     "name": "ps4os_system.pkg",
     "url": BASE + "ps4os_system.pkg",
-    "sha256": "d0012819fd32b0c46d4c45c9bba593e52d5f0bebe49d9f57f5d3b4a221ae24d9",
+    "sha256": "4f7adca30c813db6d8b6af48862cb32c11d1d54a7d852378e70e490f5877495a",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_system.pkg",
     "title": "ps4os System",

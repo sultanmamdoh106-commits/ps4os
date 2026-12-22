@@ -140,7 +140,7 @@ complete ps4os system in one app. It boots to a desktop and stays on the TV
 until you close it (PS button -> Close Application). It does not exit by
 itself. The **ps4os** boot app starts it for you.
 
-What is inside (version 0.4.0):
+What is inside (version 0.5.0):
 - Full PS4 screen: the UI is drawn on a 640x360 frame and shown on the
   whole 1920x1080 screen (exact 3x scale, no black bars).
 - Boot screen: ps4os logo, boot log, progress bar.
@@ -169,6 +169,17 @@ What is inside (version 0.4.0):
 - Snake: click the game window (or press X) to start. D-pad turns the
   snake. Eat the red food to grow; hitting a wall or yourself ends the
   game. X restarts.
+- USB mouse (libSceMouse): moves the pointer (delta / 2 on the 640x360
+  frame). Left = click and drag windows, right = close the window under
+  the pointer, middle = toggle the Start menu, back button = close the
+  on-screen keyboard or the Start menu. Clicking the on-screen keyboard
+  buttons also works.
+- USB keyboard (libSceKeyboard, US layout): type in the Terminal
+  directly (Enter runs, Backspace deletes, Delete clears the line),
+  digits and + - * / . Enter in the Calculator, arrows/WASD and
+  Enter/Space in Snake, F1 or Menu toggles the Start menu, Esc closes
+  the on-screen keyboard or the Start menu. The taskbar shows `kbd` and
+  `mouse` in green when they gave data.
 - Files: browse the filesystem; click a folder to enter it, click a file to
   read it, click ".." to go up.
 - Tasks: live task list (desktop, terminal, files, workers), switches,

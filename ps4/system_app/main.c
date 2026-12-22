@@ -32,8 +32,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stdbool.h>
+
+#include <orbis/Keyboard.h>
 #include <orbis/Pad.h>
 #include <orbis/Rtc.h>
+#include <orbis/Sysmodule.h>
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/VideoOut.h>
@@ -46,7 +50,7 @@
 
 #include "font.h"
 
-#define VERSION_STR "0.4.0"
+#define VERSION_STR "0.5.0"
 
 #define LOGFILE "/data/ps4os.log"
 #define SETTINGS_FILE "/data/ps4os_settings.conf"
@@ -1031,8 +1035,10 @@ static int MOUSE_X = W / 2;
 static int MOUSE_Y = H / 2;
 static int DRAG_WIN = -1;
 static int DRAG_MODE = 0; /* 1 move, 2 resize */
+static int DRAG_SRC = 0;  /* 0 pad, 1 usb mouse */
 static int DRAG_OX = 0;
 static int DRAG_OY = 0;
+static int g_kb_ok = 0, g_mouse_ok = 0; /* usb keyboard / mouse seen */
 
 /* files app state */
 static int FILE_CWD = 0;
@@ -1332,7 +1338,18 @@ static void draw_taskbar(void) {
     /* ram info on the right */
     char ram[24];
     snprintf(ram, sizeof(ram), "ram %d/%d", RFS_USED, RFS_NODES);
-    text(W - 6 - text_width(ram), TASKBAR_Y + 10, ram, ACCENT);
+    int rx = W - 6 - text_width(ram);
+    text(rx, TASKBAR_Y + 10, ram, ACCENT);
+    int dx = rx - 6;
+    if (g_mouse_ok) {
+        dx -= text_width("mouse");
+        text(dx, TASKBAR_Y + 10, "mouse", GREEN);
+        dx -= 6;
+    }
+    if (g_kb_ok) {
+        dx -= text_width("kbd");
+        text(dx, TASKBAR_Y + 10, "kbd", GREEN);
+    }
 }
 
 static int start_item_at(int mx, int my) {
@@ -2230,6 +2247,308 @@ static void draw_boot(int f) {
     if (p > 0) fill_rect(164, 274, p, 6, ACCENT);
 }
 
+/* ---- USB keyboard + mouse (libSceKeyboard, libSceMouse) ---- */
+
+/* flow of keyboard events (header declares it with no arguments) */
+extern int32_t ps4_kb_stream(int32_t handle, OrbisKeyboardData *data, int32_t num) __asm__("sceKeyboardRead");
+extern int32_t sceMouseInit(void);
+extern int32_t sceMouseOpen(int32_t user_id, int32_t type, int32_t index, void *param);
+extern int32_t sceMouseRead(int32_t handle, void *data, int32_t num);
+extern int32_t sceMouseClose(int32_t handle);
+
+typedef struct {
+    uint64_t timestamp;
+    uint8_t connected;
+    uint8_t pad[3];
+    uint32_t buttons;
+    int32_t x, y, wheel, tilt;
+    uint8_t reserved[8];
+} MouseData;
+
+static int32_t g_user = -1;
+static int kb_handles[8], kb_count = 0, kb_active = -1;
+static int mouse_handles[8], mouse_count = 0, mouse_active = -1;
+static uint8_t KB_PREV[128];
+static int KB_REPEAT_HID = 0;
+static uint64_t KB_REPEAT_NEXT = 0;
+static uint32_t MOUSE_BUTTONS = 0;
+
+static void usb_input_init(int32_t user) {
+    int32_t users[4];
+    int nusers = 0;
+    users[nusers++] = user;
+    users[nusers++] = ORBIS_USER_SERVICE_USER_ID_SYSTEM;
+    OrbisUserServiceLoginUserIdList list;
+    memset(&list, 0, sizeof(list));
+    if (sceUserServiceGetLoginUserIdList(&list) >= 0) {
+        for (int i = 0; i < ORBIS_USER_SERVICE_MAX_LOGIN_USERS && nusers < 4; i++) {
+            if (list.userId[i] >= 0 && list.userId[i] != user) users[nusers++] = list.userId[i];
+        }
+    }
+
+    int kload = sceSysmoduleLoadModule(ORBIS_SYSMODULE_KEYBOARD);
+    int kinit = sceKeyboardInit();
+    log_line("keyboard: load 0x%x init 0x%x", (unsigned)kload, (unsigned)kinit);
+    for (int u = 0; u < nusers; u++) {
+        for (int idx = 0; idx < 2 && kb_count < 8; idx++) {
+            int h = sceKeyboardOpen(users[u], 0, idx, NULL);
+            log_line("keyboard open user 0x%x idx %d -> 0x%x", (unsigned)users[u], idx, (unsigned)h);
+            if (h >= 0) kb_handles[kb_count++] = h;
+        }
+    }
+
+    int mload = sceSysmoduleLoadModule(ORBIS_SYSMODULE_MOUSE);
+    int minit = sceMouseInit();
+    log_line("mouse: load 0x%x init 0x%x", (unsigned)mload, (unsigned)minit);
+    for (int u = 0; u < nusers; u++) {
+        for (int idx = 0; idx < 2 && mouse_count < 8; idx++) {
+            int h = sceMouseOpen(users[u], 0, idx, NULL);
+            log_line("mouse open user 0x%x idx %d -> 0x%x", (unsigned)users[u], idx, (unsigned)h);
+            if (h >= 0) mouse_handles[mouse_count++] = h;
+        }
+    }
+}
+
+/* USB HID usage code -> character (US layout) */
+static int hid_to_char(int hid, int shift, int caps, int numlock) {
+    static const char digits_shifted[] = ")!@#$%^&*(";
+    if (hid >= 4 && hid <= 29) {
+        int ch = 'a' + hid - 4;
+        return (shift != caps) ? ch - 'a' + 'A' : ch;
+    }
+    if (hid >= 30 && hid <= 39) {
+        int digit = (hid == 39) ? 0 : hid - 29;
+        return shift ? digits_shifted[digit] : '0' + digit;
+    }
+    if (hid >= 89 && hid <= 98 && numlock) return hid == 98 ? '0' : '1' + hid - 89;
+    switch (hid) {
+        case 44: return ' ';
+        case 45: return shift ? '_' : '-';
+        case 46: return shift ? '+' : '=';
+        case 47: return shift ? '{' : '[';
+        case 48: return shift ? '}' : ']';
+        case 49: return shift ? '|' : '\\';
+        case 51: return shift ? ':' : ';';
+        case 52: return shift ? '"' : '\'';
+        case 53: return shift ? '~' : '`';
+        case 54: return shift ? '<' : ',';
+        case 55: return shift ? '>' : '.';
+        case 56: return shift ? '?' : '/';
+        case 84: return '/';
+        case 85: return '*';
+        case 86: return '-';
+        case 87: return '+';
+        case 99: return numlock ? '.' : 0;
+    }
+    return 0;
+}
+
+static void kb_key_down(int hid, uint32_t mods, uint32_t locks) {
+    int shift = (mods & (ORBIS_KEYBOARD_MOD_LEFT_SHIFT | ORBIS_KEYBOARD_MOD_RIGHT_SHIFT)) != 0;
+    int caps = (locks & ORBIS_KEYBOARD_CAPS_LOCK) != 0;
+    int numlock = (locks & ORBIS_KEYBOARD_NUM_LOCK) != 0;
+
+    g_kb_ok = 1;
+
+    /* global keys: F1 or Menu toggles the start menu, Esc closes things */
+    if (hid == 58 || hid == 101) { START_OPEN = !START_OPEN; return; }
+    if (hid == 41) {
+        if (KB_OPEN) kb_close();
+        else START_OPEN = 0;
+        return;
+    }
+
+    /* snake: arrows or WASD turn, Enter or Space starts */
+    if (FOCUS == K_GAME && WINS[K_GAME].open && !WINS[K_GAME].min) {
+        if (hid == 82 || hid == 26) { if (SNK_DIR != 2) SNK_DIR = 0; return; }
+        if (hid == 79 || hid == 7) { if (SNK_DIR != 3) SNK_DIR = 1; return; }
+        if (hid == 81 || hid == 22) { if (SNK_DIR != 0) SNK_DIR = 2; return; }
+        if (hid == 80 || hid == 4) { if (SNK_DIR != 1) SNK_DIR = 3; return; }
+        if (hid == 40 || hid == 44) {
+            if (SNK_STATE != 1) { snk_reset(); SNK_STATE = 1; }
+            return;
+        }
+    }
+
+    int ch = hid_to_char(hid, shift, caps, numlock);
+
+    /* calculator: digits and operators */
+    if (FOCUS == K_CALC && WINS[K_CALC].open && !WINS[K_CALC].min) {
+        if (hid == 40 || hid == 88) { calc_press('='); return; }
+        if (hid == 76) { calc_press('C'); return; }
+        if (ch && strchr("0123456789.+-*/", ch)) { calc_press((char)ch); return; }
+        if (ch == 'c' || ch == 'C') { calc_press('C'); return; }
+    }
+
+    /* terminal: type directly */
+    if (FOCUS == K_TERM && WINS[K_TERM].open && !WINS[K_TERM].min) {
+        if (hid == 40) { term_input_enter(); return; }
+        if (hid == 42) { term_input_bsp(); return; }
+        if (hid == 76) { term_input_clear(); return; }
+        if (ch) { term_input_char((char)ch); return; }
+    }
+}
+
+static void kb_apply(const OrbisKeyboardData *d) {
+    uint8_t now[128];
+    memset(now, 0, sizeof(now));
+    int nk = d->nkeys;
+    if (nk < 0) nk = 0;
+    if (nk > 32) nk = 32;
+    for (int i = 0; i < nk; i++) {
+        int hid = d->keycodes[i];
+        if (hid >= 4 && hid < 128) now[hid] = 1;
+    }
+    for (int hid = 4; hid < 128; hid++) {
+        if (now[hid] && !KB_PREV[hid]) {
+            kb_key_down(hid, d->mods, d->locks);
+            KB_REPEAT_HID = (hid == 42) ? hid : 0;
+            KB_REPEAT_NEXT = rtc_now_ticks() + 450000ULL;
+        } else if (!now[hid] && KB_PREV[hid]) {
+            if (KB_REPEAT_HID == hid) KB_REPEAT_HID = 0;
+        }
+    }
+    memcpy(KB_PREV, now, sizeof(now));
+}
+
+static void kb_update(void) {
+    if (kb_count == 0) return;
+    if (kb_active < 0) {
+        for (int i = 0; i < kb_count; i++) {
+            OrbisKeyboardData d, s[4];
+            memset(&d, 0, sizeof(d));
+            memset(s, 0, sizeof(s));
+            int rs = sceKeyboardReadState(kb_handles[i], &d);
+            int peek = (rs >= 0 && (d.mods || d.keycodes[0] || d.keycodes[1]));
+            int n = ps4_kb_stream(kb_handles[i], s, 4);
+            if (n > 4) n = 4;
+            if (!peek && n <= 0) continue;
+            kb_active = i;
+            log_line("keyboard: handle %d gives data", i);
+            for (int k = 0; k < n; k++) kb_apply(&s[k]);
+            if (n <= 0 && peek) kb_apply(&d);
+            break;
+        }
+        if (kb_active < 0) return;
+    } else {
+        OrbisKeyboardData s[8];
+        memset(s, 0, sizeof(s));
+        int n = ps4_kb_stream(kb_handles[kb_active], s, 8);
+        if (n > 8) n = 8;
+        if (n > 0) {
+            for (int k = 0; k < n; k++) kb_apply(&s[k]);
+        } else {
+            OrbisKeyboardData d;
+            memset(&d, 0, sizeof(d));
+            if (sceKeyboardReadState(kb_handles[kb_active], &d) >= 0) kb_apply(&d);
+        }
+    }
+    /* the keyboard does not repeat by itself; repeat Backspace */
+    if (KB_REPEAT_HID && KB_PREV[KB_REPEAT_HID] && g_tick_ok) {
+        uint64_t now = rtc_now_ticks();
+        if (now >= KB_REPEAT_NEXT) {
+            if (FOCUS == K_TERM && WINS[K_TERM].open && !WINS[K_TERM].min) term_input_bsp();
+            KB_REPEAT_NEXT = now + 45000ULL;
+        }
+    }
+}
+
+/* click on the on-screen keyboard with the usb mouse */
+static void kb_mouse_click(int mx, int my) {
+    if (mx >= KB_X + KB_W - 20 && mx < KB_X + KB_W - 6 && my >= KB_Y + 4 && my < KB_Y + 18) {
+        kb_close();
+        return;
+    }
+    for (int r = 0; r < 6; r++) {
+        int ky = KB_Y + 24 + r * KB_KEY_STEP;
+        if (my < ky || my >= ky + KB_KEY_H) continue;
+        for (int c = 0; c < KB_ROW_LEN[r]; c++) {
+            int kx = kb_key_x(r, c);
+            int kw = KB_ROWS[r][c].w * KB_KEY_W - 2;
+            if (mx >= kx && mx < kx + kw) {
+                KB_ROW = r;
+                KB_COL = c;
+                kb_press();
+                return;
+            }
+        }
+        return;
+    }
+}
+
+static void mouse_apply(const MouseData *md, int n) {
+    for (int i = 0; i < n; i++) {
+        const MouseData *m = &md[i];
+        if (!m->connected) continue;
+        g_mouse_ok = 1;
+        if (m->x || m->y) {
+            MOUSE_X += m->x / 2;
+            MOUSE_Y += m->y / 2;
+            if (MOUSE_X < 0) MOUSE_X = 0;
+            if (MOUSE_Y < 0) MOUSE_Y = 0;
+            if (MOUSE_X > W - 24) MOUSE_X = W - 24;
+            if (MOUSE_Y > H - 36) MOUSE_Y = H - 36;
+        }
+        int mx = MOUSE_X + 10, my = MOUSE_Y + 16;
+        uint32_t changed = m->buttons ^ MOUSE_BUTTONS;
+        if (DRAG_SRC == 1 && DRAG_WIN >= 0 && (m->buttons & 1u)) drag_update(mx, my);
+        if (changed & 1u) {
+            if (m->buttons & 1u) {
+                if (KB_OPEN) kb_mouse_click(mx, my);
+                else { DRAG_SRC = 1; press_at(mx, my); }
+            } else if (DRAG_SRC == 1) {
+                DRAG_WIN = -1;
+                DRAG_MODE = 0;
+                DRAG_SRC = 0;
+            }
+        }
+        if (changed & 2u) {
+            if (m->buttons & 2u) {
+                int k = window_at(mx, my);
+                if (k >= 0) close_window(k);
+                else START_OPEN = 0;
+            }
+        }
+        if (changed & 4u) {
+            if (m->buttons & 4u) START_OPEN = !START_OPEN;
+        }
+        if (changed & 8u) {
+            if (m->buttons & 8u) { if (KB_OPEN) kb_close(); else START_OPEN = 0; }
+        }
+        MOUSE_BUTTONS = m->buttons;
+    }
+}
+
+static void mouse_update(void) {
+    if (mouse_count == 0) return;
+    MouseData md[8];
+    if (mouse_active >= 0) {
+        memset(md, 0, sizeof(md));
+        int n = sceMouseRead(mouse_handles[mouse_active], md, 8);
+        if (n < 0) {
+            mouse_active = -1;
+            MOUSE_BUTTONS = 0;
+            return;
+        }
+        if (n > 8) n = 8;
+        if (n > 0) mouse_apply(md, n);
+        return;
+    }
+    for (int i = 0; i < mouse_count; i++) {
+        memset(md, 0, sizeof(md));
+        int n = sceMouseRead(mouse_handles[i], md, 8);
+        if (n <= 0) continue;
+        if (n > 8) n = 8;
+        int any = 0;
+        for (int k = 0; k < n; k++) if (md[k].connected) any = 1;
+        if (!any) continue;
+        mouse_active = i;
+        log_line("mouse: handle %d gives data", i);
+        mouse_apply(md, n);
+        return;
+    }
+}
+
 /* ---- controller ---- */
 
 static int open_pad(void) {
@@ -2240,6 +2559,7 @@ static int open_pad(void) {
     int32_t user = -1;
     int ur = sceUserServiceGetInitialUser(&user);
     log_line("initial user -> 0x%x (user=%d)", (unsigned)ur, user);
+    g_user = user;
     int pr = scePadInit();
     log_line("PadInit -> 0x%x", (unsigned)pr);
     int pad = scePadOpen(user, 0, 0, 0);
@@ -2315,12 +2635,14 @@ static void handle_pad(int pad, uint32_t *prev_buttons) {
     }
     move_pointer(pd.leftStick.x, pd.leftStick.y, buttons);
     int mx = MOUSE_X + 10, my = MOUSE_Y + 16;
-    if (newly & ORBIS_PAD_BUTTON_CROSS) press_at(mx, my);
-    if (buttons & ORBIS_PAD_BUTTON_CROSS) {
-        if (DRAG_WIN >= 0) drag_update(mx, my);
-    } else {
-        DRAG_WIN = -1;
-        DRAG_MODE = 0;
+    if (newly & ORBIS_PAD_BUTTON_CROSS) { DRAG_SRC = 0; press_at(mx, my); }
+    if (DRAG_SRC == 0) {
+        if (buttons & ORBIS_PAD_BUTTON_CROSS) {
+            if (DRAG_WIN >= 0) drag_update(mx, my);
+        } else {
+            DRAG_WIN = -1;
+            DRAG_MODE = 0;
+        }
     }
     if (newly & ORBIS_PAD_BUTTON_CIRCLE) {
         int k = window_at(mx, my);
@@ -2372,6 +2694,7 @@ int main(void) {
     g_tick_prev = rtc_now_ticks();
 
     int pad = open_pad();
+    usb_input_init(g_user);
 
     screen_t s;
     if (init_screen(&s) != 0) {
@@ -2422,6 +2745,8 @@ int main(void) {
         }
 
         handle_pad(pad, &prev_buttons);
+        kb_update();
+        mouse_update();
 
         tasks_tick();
         if (WINS[K_GAME].open && !WINS[K_GAME].min && SNK_STATE == 1) {
