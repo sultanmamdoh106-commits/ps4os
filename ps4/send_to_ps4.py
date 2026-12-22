@@ -21,9 +21,12 @@ Usage:
                                                         # and upload it to /data/pkg via FTP
   python3 send_to_ps4.py 192.168.100.10 --system-pkg    # download the full ps4os system PKG
                                                         # and upload it to /data/pkg via FTP
+  python3 send_to_ps4.py 192.168.100.10 --boot-pkg      # download the ps4os boot app PKG (it
+                                                        # starts the system app) and upload it
   python3 send_to_ps4.py 192.168.100.10 --log           # read /data/ps4os-screen.log via FTP
   python3 send_to_ps4.py 192.168.100.10 --desktop-log   # read /data/ps4os-desktop.log via FTP
   python3 send_to_ps4.py 192.168.100.10 --system-log    # read /data/ps4os.log via FTP
+  python3 send_to_ps4.py 192.168.100.10 --boot-log      # read /data/ps4os-boot.log via FTP
 """
 
 import base64
@@ -41,9 +44,11 @@ USE_DESKTOP = False
 USE_PKG = False
 USE_DESKTOP_PKG = False
 USE_SYSTEM_PKG = False
+USE_BOOT_PKG = False
 FETCH_LOG = False
 FETCH_DESKTOP_LOG = False
 FETCH_SYSTEM_LOG = False
+FETCH_BOOT_LOG = False
 CHECK = False
 for arg in sys.argv[1:]:
     if arg == "--check":
@@ -60,12 +65,16 @@ for arg in sys.argv[1:]:
         USE_DESKTOP_PKG = True
     elif arg == "--system-pkg":
         USE_SYSTEM_PKG = True
+    elif arg == "--boot-pkg":
+        USE_BOOT_PKG = True
     elif arg == "--log":
         FETCH_LOG = True
     elif arg == "--desktop-log":
         FETCH_DESKTOP_LOG = True
     elif arg == "--system-log":
         FETCH_SYSTEM_LOG = True
+    elif arg == "--boot-log":
+        FETCH_BOOT_LOG = True
     else:
         IP = arg
 
@@ -114,11 +123,21 @@ DESKTOP_APP = {
 SYSTEM_APP = {
     "name": "ps4os_system.pkg",
     "url": BASE + "ps4os_system.pkg",
-    "sha256": "d7937f4d3c113937cb54cf1f3fd9c5b3d32db0a9ded39f0d8f922458e3de0cac",
+    "sha256": "e71f091ca98ee8a10c3ea3ae106d43fc5af5f8bbf468aef5044e81662466f434",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_system.pkg",
-    "title": "ps4os",
+    "title": "ps4os System",
     "log": "/data/ps4os.log",
+}
+
+BOOT_APP = {
+    "name": "ps4os_boot.pkg",
+    "url": BASE + "ps4os_boot.pkg",
+    "sha256": "7aa997f06c3f64c186240a922aab9c2e5ac05d843c332b6cf7715900762a1b66",
+    "remote_dir": "/data/pkg",
+    "remote_name": "ps4os_boot.pkg",
+    "title": "ps4os",
+    "log": "/data/ps4os-boot.log",
 }
 
 
@@ -228,8 +247,10 @@ def ftp_read(path):
 
 
 def main():
-    if FETCH_LOG or FETCH_DESKTOP_LOG or FETCH_SYSTEM_LOG:
-        if FETCH_SYSTEM_LOG:
+    if FETCH_LOG or FETCH_DESKTOP_LOG or FETCH_SYSTEM_LOG or FETCH_BOOT_LOG:
+        if FETCH_BOOT_LOG:
+            app = BOOT_APP
+        elif FETCH_SYSTEM_LOG:
             app = SYSTEM_APP
         elif FETCH_DESKTOP_LOG:
             app = DESKTOP_APP
@@ -246,8 +267,10 @@ def main():
             return 1
         return 0
 
-    if USE_PKG or USE_DESKTOP_PKG or USE_SYSTEM_PKG:
-        if USE_SYSTEM_PKG:
+    if USE_PKG or USE_DESKTOP_PKG or USE_SYSTEM_PKG or USE_BOOT_PKG:
+        if USE_BOOT_PKG:
+            app = BOOT_APP
+        elif USE_SYSTEM_PKG:
             app = SYSTEM_APP
         elif USE_DESKTOP_PKG:
             app = DESKTOP_APP
@@ -273,6 +296,10 @@ def main():
         print("  2. Set Package Source to Hdd [hdd:/data/pkg/] (or All).")
         print("  3. Open Package Installer and install " + app["remote_name"] + ".")
         print("  4. Launch '" + app["title"] + "' from the home screen.")
+        if app is BOOT_APP:
+            print()
+            print("Install ps4os_system.pkg first (--system-pkg). The boot app")
+            print("starts the system app when you open 'ps4os'.")
         if app is SYSTEM_APP:
             print()
             print("ps4os controls (DualShock 4):")

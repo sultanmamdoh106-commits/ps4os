@@ -102,11 +102,43 @@ After the run, read the app log:
 python3 send_to_ps4.py 192.168.100.10 --log
 ```
 
+## ps4os boot app (fake PKG) — open `ps4os` to boot the system
+
+`ps4os_boot.pkg` (source in `boot_app/`, TITLE_ID `PSYS00002`, name
+**ps4os**) is a small boot app. Its only job is to boot the ps4os system:
+
+1. It shows the ps4os boot screen (logo + progress bar).
+2. It releases VideoOut.
+3. It starts the installed system app (`ps4os System`, TITLE_ID `PSYS00001`)
+   through the console's launcher service (`sceLncUtil`).
+4. It ends itself cleanly (no error dialog).
+
+If the system app is not installed, the boot app shows the error code on the
+TV and on a notification, and retries. Close it with the PS button.
+
+Install both apps, then open **ps4os** from the home screen:
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --system-pkg
+python3 send_to_ps4.py 192.168.100.10 --boot-pkg
+```
+
+or copy `ps4os_system.pkg` and `ps4os_boot.pkg` to a USB drive. Install
+them with GoldHEN -> Debug Settings -> Package Installer. The home screen
+shows **ps4os** (boot app) and **ps4os System** (the system). Open **ps4os**.
+
+Log of the boot app (shows the launch call and its result code):
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --boot-log
+```
+
 ## ps4os system app (fake PKG) — the full system
 
-`ps4os_system.pkg` (source in `system_app/`) is the complete ps4os system in
-one app. It boots to a desktop and stays on the TV until you close it
-(PS button -> Close Application). It does not exit by itself.
+`ps4os_system.pkg` (source in `system_app/`, name **ps4os System**) is the
+complete ps4os system in one app. It boots to a desktop and stays on the TV
+until you close it (PS button -> Close Application). It does not exit by
+itself. The **ps4os** boot app starts it for you.
 
 What is inside:
 - Boot screen: ps4os logo, boot log, progress bar.
@@ -132,8 +164,8 @@ python3 send_to_ps4.py 192.168.100.10 --system-pkg
 ```
 
 or copy `ps4os_system.pkg` to a USB drive. Then GoldHEN -> Debug Settings ->
-Package Installer -> install `ps4os_system.pkg` -> launch **ps4os** from the
-home screen.
+Package Installer -> install `ps4os_system.pkg` -> launch **ps4os System**
+from the home screen (or launch **ps4os**, the boot app, which starts it).
 
 Read its log (if it fails, the log shows how far it got):
 

@@ -1,7 +1,7 @@
 # ps4os system application (foreground fake PKG).
 # Needs OO_PS4_TOOLCHAIN pointing to the OpenOrbis PS4 toolchain (see README.md).
 
-TITLE      := ps4os
+TITLE      := ps4os System
 VERSION    := 0.20
 # TITLE_ID must be 4 uppercase letters then 5 digits.
 TITLE_ID   := PSYS00001
