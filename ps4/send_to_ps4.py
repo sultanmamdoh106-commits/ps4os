@@ -326,6 +326,11 @@ def main():
         print(f"Checking {IP} ...")
         any_open = False
         for name, port in PORTS.items():
+            if name == "GoldHEN BinLoader":
+                # Do not probe 9090: an empty connection uses up the GoldHEN
+                # BinLoader server and it stops listening until toggled off/on.
+                print(f"{IP}:{port:<5} {name:<20} skipped (a probe stops it)")
+                continue
             state = "OPEN" if port_open(port) else "closed"
             any_open |= state == "OPEN"
             print(f"{IP}:{port:<5} {name:<20} {state}")
@@ -338,8 +343,8 @@ def main():
         if not send(elfldr, PORTS["GoldHEN BinLoader"], "elfldr.bin"):
             print("Hint: enable GoldHEN BinLoader (port 9090) on the PS4 first.")
             return 1
-        print("Waiting 15 s for elfldr to start (it shows a notification on the PS4)...")
-        time.sleep(15)
+        print("Waiting for elfldr to start (it shows a notification on the PS4)...")
+        time.sleep(3)
 
     if USE_AUTOBOOT:
         data = fetch(AUTOBOOT_PAYLOAD["url"], AUTOBOOT_PAYLOAD["name"])
@@ -349,7 +354,7 @@ def main():
         if digest != AUTOBOOT_PAYLOAD["sha256"]:
             print("SHA256 mismatch: download is corrupted")
             return 1
-        if not send(data, PORTS["elfldr"], AUTOBOOT_PAYLOAD["name"], read_output=True):
+        if not send(data, PORTS["elfldr"], AUTOBOOT_PAYLOAD["name"], wait=30, read_output=True):
             print("Hint: elfldr is probably not running. Add --elfldr, or use")
             print("GoldHEN -> Utilities -> Payloader (put the ELF in /data/payloads).")
             return 1

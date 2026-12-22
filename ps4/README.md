@@ -74,9 +74,11 @@ python3 send_to_ps4.py 192.168.100.10 --elfldr
 python3 send_to_ps4.py 192.168.100.10 --elfldr --screen
 ```
 
-`--check` prints the state of ports 9021 (elfldr), 9090 (BinLoader),
-2121 (FTP) and 3232 (klog). If only FTP and klog are open, GoldHEN is running
-but BinLoader is off: enable it in GoldHEN settings (see below).
+`--check` prints the state of ports 9021 (elfldr), 2121 (FTP) and
+3232 (klog). Port 9090 (BinLoader) is skipped on purpose: a probe uses up the
+BinLoader server. Send the payload to 9090 directly instead. If only FTP and
+klog are open, GoldHEN is running but BinLoader is off: enable it in GoldHEN
+settings (see below).
 
 ## Install the screen test app (fake PKG) — this one shows on the TV
 
@@ -153,6 +155,14 @@ Use it in one of these ways (install `ps4os_system.pkg` first):
 ```bash
 python3 send_to_ps4.py 192.168.100.10 --elfldr --autoboot
 ```
+
+Important (GoldHEN BinLoader, port 9090): the server takes **one payload per
+jailbreak**. An empty connection also uses it up. So do not test port 9090
+with `--check` (the script now skips 9090) or with `nc`. If a send to 9090
+fails: toggle BinLoader off and on in GoldHEN, then run
+`--elfldr --autoboot` right away, without any check in between. After
+`--elfldr` has loaded elfldr, send the autoboot payload to port 9021 only
+(`--autoboot`, no second `--elfldr`).
 
 2. GoldHEN AutoRun (GoldHEN 2.4b18.10 or newer) — ps4os starts by itself
    each time GoldHEN loads:
