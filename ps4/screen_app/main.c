@@ -347,5 +347,12 @@ int main(void) {
     notify("ps4os screen test OK\nDrawn to the PS4 framebuffer via VideoOut.");
     log_line("ps4os screen app: done");
     if (g_log) fclose(g_log);
+
+    /* Returning from main makes the PS4 shell show CE-34878-0 ("An error has
+       occurred in the following application") at the end of the app. Other
+       homebrew apps end through SystemService's "exit" command instead. */
+    sceSystemServiceLoadExec("exit", 0);
+    /* Should not return. Never go back through the C runtime here. */
+    for (;;) sceKernelUsleep(500000);
     return 0;
 }

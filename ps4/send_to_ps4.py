@@ -76,7 +76,7 @@ PORTS = {"elfldr": 9021, "GoldHEN BinLoader": 9090, "GoldHEN FTP": 2121, "GoldHE
 SCREEN_APP = {
     "name": "ps4os_screen_app.pkg",
     "url": BASE + "ps4os_screen_app.pkg",
-    "sha256": "ff579ab23abd297f79cacbde647289623cbb9a713e284b0f515bf40c43158a5c",
+    "sha256": "ff5728e56c59bf37934e9d81b4ff647f460d34d56c87a818157091c303c4b530",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_screen_app.pkg",
     "log": "/data/ps4os-screen.log",
