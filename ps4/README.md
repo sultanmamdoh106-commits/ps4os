@@ -41,6 +41,10 @@ fake PKG `ps4os_screen_app.pkg` (source in `screen_app/`).
 - `ps4os_hello.elf.gz.001..003` — prebuilt payload 1 (gzip + base64 parts).
 - `ps4os_screen.elf.gz.001..004` — prebuilt payload 2 (gzip + base64 parts).
 - `ps4os_desktop.elf.gz.001..002` — prebuilt payload 3 (gzip + base64 parts).
+- `autoboot_payload/` — **autoboot payload (ELF)**: temporary payload that
+  starts the installed ps4os System PKG through the launch service. Loaded
+  by elfldr or GoldHEN AutoRun; nothing on the PS4 is changed.
+- `ps4os_autoboot.elf` — prebuilt autoboot payload.
 - `ps4os_screen_app.pkg` — prebuilt screen test application (fake PKG).
 - `ps4os_system.pkg` — prebuilt **ps4os system application** (fake PKG).
 - `ps4os_desktop_app.pkg` — prebuilt desktop test application (fake PKG).
@@ -132,6 +136,36 @@ Log of the boot app (shows the launch call and its result code):
 ```bash
 python3 send_to_ps4.py 192.168.100.10 --boot-log
 ```
+
+## ps4os autoboot payload (temporary) — start ps4os after GoldHEN
+
+`ps4os_autoboot.elf` (source in `autoboot_payload/`) is a small temporary
+payload. It does **not** replace anything on the PS4 and it is not installed.
+It only asks the launch service (`sceLncUtilLaunchApp`, with GoldHEN's
+jailbreak) to start the already installed `ps4os System` PKG, then it ends.
+The system UI itself still runs from the fake PKG, because a plain payload
+cannot draw on the TV (the home menu owns VideoOut).
+
+Use it in one of these ways (install `ps4os_system.pkg` first):
+
+1. Send it now (PC with elfldr running):
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --elfldr --autoboot
+```
+
+2. GoldHEN AutoRun (GoldHEN 2.4b18.10 or newer) — ps4os starts by itself
+   each time GoldHEN loads:
+   - copy `ps4os_autoboot.elf` to `/data/payloads/` on the PS4 (FTP, port
+     2121, or USB);
+   - GoldHEN -> Utilities -> Payloader -> Launchpad: pick
+     `ps4os_autoboot.elf` (runs it once now);
+   - press Square on it to add it to AutoRun (saved in
+     `/data/GoldHEN/payloads.ini`, line `/user/data/payloads/ps4os_autoboot.elf = 1`).
+
+After that, each jailbreak opens ps4os directly. To remove it, delete the
+line from GoldHEN's AutoRun list or the file. Logs: `/data/ps4os-boot.log`
+and the PS4 notification show the launch result code.
 
 ## ps4os system app (fake PKG) — the full system
 

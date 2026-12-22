@@ -23,6 +23,8 @@ Usage:
                                                         # and upload it to /data/pkg via FTP
   python3 send_to_ps4.py 192.168.100.10 --boot-pkg      # download the ps4os boot app PKG (it
                                                         # starts the system app) and upload it
+  python3 send_to_ps4.py 192.168.100.10 --autoboot      # send the ps4os autoboot payload to
+                                                        # elfldr (9021): starts ps4os System now
   python3 send_to_ps4.py 192.168.100.10 --log           # read /data/ps4os-screen.log via FTP
   python3 send_to_ps4.py 192.168.100.10 --desktop-log   # read /data/ps4os-desktop.log via FTP
   python3 send_to_ps4.py 192.168.100.10 --system-log    # read /data/ps4os.log via FTP
@@ -45,6 +47,7 @@ USE_PKG = False
 USE_DESKTOP_PKG = False
 USE_SYSTEM_PKG = False
 USE_BOOT_PKG = False
+USE_AUTOBOOT = False
 FETCH_LOG = False
 FETCH_DESKTOP_LOG = False
 FETCH_SYSTEM_LOG = False
@@ -67,6 +70,8 @@ for arg in sys.argv[1:]:
         USE_SYSTEM_PKG = True
     elif arg == "--boot-pkg":
         USE_BOOT_PKG = True
+    elif arg == "--autoboot":
+        USE_AUTOBOOT = True
     elif arg == "--log":
         FETCH_LOG = True
     elif arg == "--desktop-log":
@@ -96,6 +101,11 @@ PAYLOADS = {
         "parts": ["ps4os_desktop.elf.gz.001", "ps4os_desktop.elf.gz.002"],
         "sha256": "03c6bd0f4b7f7743787657e48f382f4f7d47bc3e2aa0abc80702718a01b7ca82",
     },
+}
+AUTOBOOT_PAYLOAD = {
+    "name": "ps4os_autoboot.elf",
+    "url": BASE + "ps4os_autoboot.elf",
+    "sha256": "a2efec72caaecaca5ac40228bdb5612429966b277465b202c04053e3b0ca4a35",
 }
 ELLFDR_BIN = "https://github.com/ps4-payload-dev/elfldr/releases/download/v0.7/elfldr.bin"
 PORTS = {"elfldr": 9021, "GoldHEN BinLoader": 9090, "GoldHEN FTP": 2121, "GoldHEN klog": 3232}
@@ -330,6 +340,22 @@ def main():
             return 1
         print("Waiting 15 s for elfldr to start (it shows a notification on the PS4)...")
         time.sleep(15)
+
+    if USE_AUTOBOOT:
+        data = fetch(AUTOBOOT_PAYLOAD["url"], AUTOBOOT_PAYLOAD["name"])
+        digest = hashlib.sha256(data).hexdigest()
+        print("ELF:", AUTOBOOT_PAYLOAD["name"], len(data), "bytes")
+        print("SHA256:  ", digest)
+        if digest != AUTOBOOT_PAYLOAD["sha256"]:
+            print("SHA256 mismatch: download is corrupted")
+            return 1
+        if not send(data, PORTS["elfldr"], AUTOBOOT_PAYLOAD["name"], read_output=True):
+            print("Hint: elfldr is probably not running. Add --elfldr, or use")
+            print("GoldHEN -> Utilities -> Payloader (put the ELF in /data/payloads).")
+            return 1
+        print("Done. The PS4 should start ps4os System now (install")
+        print("ps4os_system.pkg first). This changes nothing on the console.")
+        return 0
 
     if USE_DESKTOP:
         key = "desktop"
