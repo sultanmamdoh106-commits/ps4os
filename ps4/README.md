@@ -8,8 +8,14 @@ console (userland ELF via GoldHEN / elfldr). It is **not** ps4os itself yet;
 the kernel port (framebuffer, USB, memory map) comes next.
 
 **Status:** the notification test payload was confirmed working on a real
-PS4 Slim, firmware 9.00 (December 2026). The screen test payload (step 2) is
-ready to try.
+PS4 Slim, firmware 9.00 (December 2026).
+
+Important: a userland payload loaded by elfldr **cannot show an image on the
+TV**. Its VideoOut calls may return success and SubmitFlip works, but the
+home menu keeps drawing on the screen (the payload gets the notification
+"ps4os screen test OK" and no picture). This was confirmed on the console.
+To get a picture, the test must run as a foreground application: use the
+fake PKG `ps4os_screen_app.pkg` (source in `screen_app/`).
 
 ## Requirements
 
@@ -23,12 +29,17 @@ ready to try.
 ## Files
 
 - `hello_notify/main.c` — payload 1: sends a PS4 notification.
-- `screen_test/main.c` — payload 2: draws a ps4os desktop image into the PS4
-  framebuffer via libSceVideoOut for ~10 seconds.
+- `screen_test/main.c` — payload 2: VideoOut test ELF (returns success but
+  shows no image because the home menu owns the TV).
+- `screen_app/` — **screen test application (foreground fake PKG)**: draws the
+  ps4os screen into VideoOut for ~20 seconds. This is the one that shows on TV.
+- `desktop_test/main.c` — desktop drawing code (payload 3).
 - `ps4os_hello.elf.gz.001..003` — prebuilt payload 1 (gzip + base64 parts).
 - `ps4os_screen.elf.gz.001..004` — prebuilt payload 2 (gzip + base64 parts).
 - `ps4os_desktop.elf.gz.001..002` — prebuilt payload 3 (gzip + base64 parts).
-- `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends it.
+- `ps4os_screen_app.pkg` — prebuilt screen test application (fake PKG).
+- `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends
+  them, uploads the PKG, or reads the app log.
 
 ## Quick send (Python 3 on the PC, or Termux on a phone)
 
@@ -57,6 +68,34 @@ python3 send_to_ps4.py 192.168.100.10 --elfldr --screen
 2121 (FTP) and 3232 (klog). If only FTP and klog are open, GoldHEN is running
 but BinLoader is off: enable it in GoldHEN settings (see below).
 
+## Install the screen test app (fake PKG) — this one shows on the TV
+
+1. On the PS4, enable GoldHEN **FTP Server** (port 2121).
+2. On the PC/phone run:
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --pkg
+```
+
+   The script downloads `ps4os_screen_app.pkg` from this repo, checks its
+   SHA256 and uploads it to `/data/pkg/ps4os_screen_app.pkg` on the PS4.
+3. On the PS4: open **GoldHEN → Debug Settings → Package Installer**, set
+   **Package Source** to `Hdd [hdd:/data/pkg/]` (or `All`), then open
+   **Package Installer** and install `ps4os_screen_app.pkg`.
+4. Launch **ps4os screen test** from the home screen.
+5. Watch the TV: the ps4os screen appears for ~20 seconds, then the app exits
+   to the home menu and shows the notification `ps4os screen test OK`.
+
+If FTP is not available, download `ps4os_screen_app.pkg` from this folder,
+copy it to a USB drive (exFAT/FAT32), and pick `Usb [usb:/]` as the Package
+Source in step 3.
+
+After the run, read the app log:
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --log
+```
+
 ## Get the prebuilt payloads manually
 
 ```bash
@@ -84,6 +123,8 @@ sha256sum ps4os_desktop.elf
 
 ## Build (only needed if you change the source)
 
+### Payloads (elfldr)
+
 1. Download the binary SDK:
    `https://github.com/ps4-payload-dev/sdk/releases/latest/download/ps4-payload-sdk.zip`
    and unzip it (for example to `/opt`).
@@ -94,6 +135,21 @@ sha256sum ps4os_desktop.elf
 export PS4_PAYLOAD_SDK=/opt/ps4-payload-sdk
 make -C ps4/hello_notify      # -> ps4/ps4os_hello.elf
 make -C ps4/screen_test       # -> ps4/ps4os_screen.elf
+```
+
+### Screen app (fake PKG)
+
+1. Download the OpenOrbis PS4 toolchain release (Linux):
+   `https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-llvm-18.tar.gz`
+   and extract it; set `OO_PS4_TOOLCHAIN` to the `OpenOrbis/PS4Toolchain` folder.
+2. Install LLVM 18 (`clang-18`, `lld-18`). PkgTool.Core needs `libssl1.1`
+   (on Ubuntu 24.04 copy `libssl.so.1.1` and `libcrypto.so.1.1` into
+   `LD_LIBRARY_PATH`).
+3. Build:
+
+```bash
+export OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
+make -C ps4/screen_app        # -> ps4/screen_app/IV0000-PS4O00001_00-PS4OSSCREEN00000.pkg
 ```
 
 ## Load elfldr (once per PS4 boot)
@@ -118,17 +174,22 @@ ps4os test payload
 Hello from ps4os on PS4 (firmware 9.00)!
 ```
 
-Payload 2: the TV shows a ps4os desktop image (dark blue background, two
-windows, big "ps4os" logo, progress bar) for about 10 seconds. After that it
-closes VideoOut, returns to the PS4 menu and shows:
+Payload 2 and 3 (ELF via elfldr): they end with the success notification but
+no image appears. Do not use them to test the display; use the screen app
+(fake PKG) instead.
+
+Screen app (`ps4os screen test`): the TV shows the ps4os screen (dark blue
+background, two windows, big "ps4os" logo, progress bar) for about 20 seconds.
+After that it closes VideoOut, returns to the home menu and shows:
 
 ```
 ps4os screen test OK
 Drawn to the PS4 framebuffer via VideoOut.
 ```
 
-If payload 2 fails, it shows a notification with the failing call and error
-code (for example `sceVideoOutOpen failed (0x...)`).
+If the app fails, it shows a notification with the failing call and error code
+(for example `sceVideoOutOpen failed (0x...)`). The log
+`/data/ps4os-screen.log` records every step (`--log` reads it over FTP).
 
 ## If nothing appears
 
