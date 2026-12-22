@@ -133,7 +133,7 @@ SYSTEM_APP = {
 BOOT_APP = {
     "name": "ps4os_boot.pkg",
     "url": BASE + "ps4os_boot.pkg",
-    "sha256": "7aa997f06c3f64c186240a922aab9c2e5ac05d843c332b6cf7715900762a1b66",
+    "sha256": "d864b5ca5d22ae9f3eb0ac495a5cae4489c28bea85ebfd3d68b19b987cbe288d",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_boot.pkg",
     "title": "ps4os",

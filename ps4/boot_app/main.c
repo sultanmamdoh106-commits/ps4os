@@ -13,6 +13,7 @@
  * main.
  */
 
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -57,6 +58,42 @@ static void notify(const char *message) {
 /* launcher service (libSceLncUtil) - only LaunchApp is in the SDK header */
 extern int32_t sceLncUtilInitialize(void);
 extern int32_t sceLncUtilSetAppFocus(uint32_t app_id, int32_t flag);
+
+/* ---- GoldHEN Plugins SDK (syscall 500) ----
+ * The launch service only accepts a call from a system process. A normal app
+ * gets SCE_LNC_UTIL_ERROR_NOT_ALLOWED (0x8094000f). GoldHEN's jailbreak
+ * (command 2) gives this process system credentials, so the launch is allowed.
+ */
+
+typedef struct {
+    uint32_t cr_uid, cr_ruid, cr_rgid, cr_groups;
+    uint64_t cr_paid, cr_caps[2];
+    void *cr_prison, *fd_cdir, *fd_jdir, *fd_rdir;
+} jailbreak_backup_t;
+
+static long goldhen_sdk_cmd(uint64_t cmd, void *data, int *error) {
+    long ret;
+    unsigned char failed;
+    __asm__ volatile("syscall\n\tsetc %1"
+                     : "=a"(ret), "=q"(failed)
+                     : "a"(0L), "D"(500L), "S"(cmd), "d"(data)
+                     : "rcx", "r8", "r9", "r10", "r11", "memory", "cc");
+    *error = failed ? (int)ret : 0;
+    return failed ? -1 : ret;
+}
+
+static int goldhen_jailbreak(void) {
+    static jailbreak_backup_t backup;
+    struct sigaction ignore;
+    int error = 0;
+    memset(&ignore, 0, sizeof(ignore));
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGSYS, &ignore, NULL); /* without GoldHEN, syscall 500 raises SIGSYS */
+    memset(&backup, 0, sizeof(backup));
+    long rc = goldhen_sdk_cmd(2, &backup, &error);
+    log_line("goldhen jailbreak (cmd 2) -> %ld errno=%d", rc, error);
+    return (rc == 0 && error == 0) ? 0 : -1;
+}
 
 /* ---- VideoOut constants ---- */
 
@@ -423,19 +460,25 @@ int main(void) {
     param.user_id = (uint32_t)user;
     param.app_opt = 0;
     param.crash_report = 0;
-    param.LaunchAppCheck_flag = LaunchApp_None;
+    param.LaunchAppCheck_flag = LaunchApp_SkipSystemUpdate;
+
+    goldhen_jailbreak();
 
     int32_t rc = -1;
     int tries = 0;
+    int launched = 0;
     for (tries = 1; tries <= 3; tries++) {
         rc = sceLncUtilLaunchApp(SYSTEM_TITLE_ID, NULL, &param);
         log_line("sceLncUtilLaunchApp(%s) try %d -> 0x%08x (%d)",
                  SYSTEM_TITLE_ID, tries, (unsigned)rc, rc);
-        if (rc >= 0) break;
+        if (rc >= 0) { launched = 1; break; }
+        /* 0x80940010: another big app (this one) is running; the system closes
+           it and then starts the requested title. */
+        if ((uint32_t)rc == 0x80940010u) { launched = 1; break; }
         sceKernelUsleep(1500000);
     }
 
-    if (rc >= 0) {
+    if (launched) {
         int32_t fr = sceLncUtilSetAppFocus((uint32_t)rc, 0);
         log_line("sceLncUtilSetAppFocus(%d) -> 0x%08x", rc, (unsigned)fr);
         notify("ps4os boot: starting system");
@@ -456,14 +499,15 @@ int main(void) {
         log_line("%s", msg);
         notify(msg);
     }
-    if (!have_screen) have_screen = (init_screen(&s) == 0);
+    /* the boot screen released the screen above; open it again for the error screen */
+    have_screen = (init_screen(&s) == 0);
     for (int f = 0;; f++) {
         if (have_screen) show_error_screen(&s, 1000 + f, rc, tries - 1);
         /* retry once per screen refresh */
         rc = sceLncUtilLaunchApp(SYSTEM_TITLE_ID, NULL, &param);
         log_line("retry sceLncUtilLaunchApp -> 0x%08x", (unsigned)rc);
-        if (rc >= 0) {
-            sceLncUtilSetAppFocus((uint32_t)rc, 0);
+        if (rc >= 0 || (uint32_t)rc == 0x80940010u) {
+            if (rc >= 0) sceLncUtilSetAppFocus((uint32_t)rc, 0);
             log_line("boot: system launched on retry; exiting boot app");
             if (g_log) fclose(g_log);
             g_log = NULL;
