@@ -20,12 +20,15 @@
  * Build: see README.md (needs the OpenOrbis PS4 toolchain).
  */
 
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include <orbis/Pad.h>
+#include <orbis/Rtc.h>
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/VideoOut.h>
@@ -244,6 +247,47 @@ static void term_put(char b) {
     }
 }
 
+/* ---- live data: clock, FPS, files ---- */
+
+static int g_hour = 0, g_min = 0, g_sec = 0;
+static int g_fps = 0;
+static time_t g_start_time = 0;
+
+static void refresh_clock(void) {
+    TimeTable t;
+    memset(&t, 0, sizeof(t));
+    if (sceRtcGetCurrentClockLocalTime(&t) == 0) {
+        g_hour = t.hour;
+        g_min = t.minute;
+        g_sec = t.second;
+    }
+}
+
+#define FILE_MAX 9
+#define FILE_NAME_LEN 25
+static char FILE_NAMES[FILE_MAX][FILE_NAME_LEN + 1];
+static int FILE_COUNT = 0;
+
+static void refresh_files(const char *dir) {
+    FILE_COUNT = 0;
+    DIR *d = opendir(dir);
+    if (!d) {
+        log_line("opendir(%s) failed", dir);
+        return;
+    }
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && FILE_COUNT < FILE_MAX) {
+        const char *n = e->d_name;
+        if (!n || !n[0]) continue;
+        if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
+        strncpy(FILE_NAMES[FILE_COUNT], n, FILE_NAME_LEN);
+        FILE_NAMES[FILE_COUNT][FILE_NAME_LEN] = 0;
+        FILE_COUNT++;
+    }
+    closedir(d);
+    log_line("opendir(%s) -> %d entries", dir, FILE_COUNT);
+}
+
 /* ---- drawing ---- */
 
 #define PANEL_H 14
@@ -253,8 +297,13 @@ static void draw_panel(void) {
     fill_rect(0, PANEL_H - 1, W, 1, PANEL_HI);
     text(4, 3, "ps4os", WHITE);
     text(38, 3, "desktop", LGRAY);
-    /* clock */
-    char clock[6] = "00:00";
+    /* FPS */
+    char fps[8];
+    snprintf(fps, sizeof(fps), "%d fps", g_fps);
+    text(W - 6 - 5 * 6 - 8 - 5 * 6, 3, fps, (g_fps >= 40) ? GREEN : YELLOW);
+    /* real clock HH:MM */
+    char clock[6];
+    snprintf(clock, sizeof(clock), "%02d:%02d", g_hour, g_min);
     int cx = W - 6 - 5 * 6;
     for (int i = 0; i < 5; i++) put_char(cx + i * 6, 3, (unsigned char)clock[i], WHITE);
 }
@@ -316,12 +365,34 @@ static void draw_term_win(Win w) {
 
 static void draw_files_win(Win w) {
     fill_rect(w.x + 1, w.y + 14, w.w - 2, w.h - 15, WIN);
-    text(w.x + 5, w.y + 17, "/", ACCENT);
+    int x = w.x + 5, y = w.y + 17;
+    text(x, y, "/data", ACCENT);
+    y += 10;
+    if (FILE_COUNT == 0) {
+        text(x, y, "(empty or no access)", DGRAY);
+    }
+    for (int i = 0; i < FILE_COUNT; i++) {
+        text(x, y, FILE_NAMES[i], INK);
+        y += 9;
+    }
 }
 
 static void draw_tasks_win(Win w) {
     fill_rect(w.x + 1, w.y + 14, w.w - 2, w.h - 15, WIN);
-    text(w.x + 5, w.y + 17, "ID NAME      STATE", ACCENT);
+    int x = w.x + 5, y = w.y + 17;
+    text(x, y, "ID NAME      STATE", ACCENT); y += 10;
+    text(x, y, "1  desktop   running", INK); y += 9;
+    long up = (g_start_time > 0) ? (long)(time(NULL) - g_start_time) : 0;
+    if (up < 0) up = 0;
+    char line[32];
+    snprintf(line, sizeof(line), "up  %02ld:%02ld:%02ld", up / 3600, (up / 60) % 60, up % 60);
+    text(x, y, line, INK); y += 9;
+    snprintf(line, sizeof(line), "fps %d", g_fps);
+    text(x, y, line, INK); y += 9;
+    snprintf(line, sizeof(line), "pad %s", "ok");
+    text(x, y, line, INK); y += 9;
+    snprintf(line, sizeof(line), "time %02d:%02d:%02d", g_hour, g_min, g_sec);
+    text(x, y, line, INK);
 }
 
 static void draw_about_win(Win w) {
@@ -329,7 +400,8 @@ static void draw_about_win(Win w) {
     int x = w.x + 5, y = w.y + 17;
     text(x, y, "ps4os 0.1.0", ACCENT); y += 10;
     text(x, y, "Rust no_std kernel", INK); y += 9;
-    text(x, y, "ported to PS4 VideoOut", INK);
+    text(x, y, "ported to PS4 VideoOut", INK); y += 9;
+    text(x, y, "PS4 Slim fw 9.00", INK);
 }
 
 static void draw_window(int k) {
@@ -449,6 +521,7 @@ static void click_at(int mx, int my) {
             if (!WINS[i].open) {
                 WINS[i] = DEFAULT_WINS[i];
                 WINS[i].open = 1;
+                if (i == K_FILES) refresh_files("/data");
             }
             bring_to_front(i);
             return;
@@ -659,6 +732,11 @@ int main(void) {
     const char *prompt = "ps4os> ";
     for (const char *p = prompt; *p; p++) term_put(*p);
 
+    g_start_time = time(NULL);
+    refresh_clock();
+    refresh_files("/data");
+    log_line("clock %02d:%02d:%02d, files %d", g_hour, g_min, g_sec, FILE_COUNT);
+
     int pad = open_pad();
 
     screen_t s;
@@ -676,8 +754,19 @@ int main(void) {
     int frame = 0;
     uint32_t prev_buttons = 0;
     int pad_errors = 0;
+    time_t last_sec = g_start_time;
+    int frames_this_sec = 0;
 
     for (;;) {
+        time_t now = time(NULL);
+        if (now != last_sec) {
+            int dt = (int)(now - last_sec);
+            if (dt < 1) dt = 1;
+            g_fps = frames_this_sec / dt;
+            frames_this_sec = 0;
+            last_sec = now;
+            refresh_clock();
+        }
         if (pad >= 0) {
             OrbisPadData pd;
             memset(&pd, 0, sizeof(pd));
@@ -698,6 +787,7 @@ int main(void) {
         }
 
         draw_scene();
+        frames_this_sec++;
 
         /* find the bounding box of pixels that changed since the last frame */
         int dx0 = W, dy0 = H, dx1 = -1, dy1 = -1;

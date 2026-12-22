@@ -95,7 +95,7 @@ SCREEN_APP = {
 DESKTOP_APP = {
     "name": "ps4os_desktop_app.pkg",
     "url": BASE + "ps4os_desktop_app.pkg",
-    "sha256": "171eff04f3e48cb38c5a6445437c2428a6f4dd6548af88afe7807b61b245158e",
+    "sha256": "b1f11d75314e17ec6a3068053ade7cc24261231d251beaa0cb140968ab6af4f8",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_desktop_app.pkg",
     "title": "ps4os desktop test",

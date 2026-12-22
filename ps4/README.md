@@ -112,6 +112,12 @@ Controls (DualShock 4):
   window with its red x.
 - O (circle): close the window under the pointer.
 
+Live data on screen:
+- Top panel: real time (HH:MM from the PS4 clock) and FPS counter.
+- Files window: lists the entries of `/data`.
+- Tasks window: uptime, FPS, time.
+- Terminal: welcome text on start.
+
 Only changed areas of the 320x200 frame are copied to the VideoOut buffers,
 so moving the pointer runs at about 60 FPS.
 

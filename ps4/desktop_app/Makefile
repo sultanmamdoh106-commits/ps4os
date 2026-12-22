@@ -9,7 +9,7 @@ TITLE_ID   := PSOD00001
 CONTENT_ID := IV0000-PSOD00001_00-PSODDESKTOP00000
 
 TOOLCHAIN  := $(OO_PS4_TOOLCHAIN)
-LIBS       := -lc -lkernel -lSceVideoOut -lSceSystemService -lScePad -lSceUserService
+LIBS       := -lc -lkernel -lSceVideoOut -lSceSystemService -lScePad -lSceUserService -lSceRtc
 
 CC         := clang
 LD         := ld.lld
