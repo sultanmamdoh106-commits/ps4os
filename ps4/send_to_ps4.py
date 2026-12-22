@@ -17,7 +17,10 @@ Usage:
                                                         # load elfldr, then send screen
   python3 send_to_ps4.py 192.168.100.10 --pkg           # download the screen app fake PKG
                                                         # and upload it to /data/pkg via FTP
+  python3 send_to_ps4.py 192.168.100.10 --desktop-pkg   # download the desktop app fake PKG
+                                                        # and upload it to /data/pkg via FTP
   python3 send_to_ps4.py 192.168.100.10 --log           # read /data/ps4os-screen.log via FTP
+  python3 send_to_ps4.py 192.168.100.10 --desktop-log   # read /data/ps4os-desktop.log via FTP
 """
 
 import base64
@@ -33,7 +36,9 @@ LOAD_ELLFDR = False
 USE_SCREEN = False
 USE_DESKTOP = False
 USE_PKG = False
+USE_DESKTOP_PKG = False
 FETCH_LOG = False
+FETCH_DESKTOP_LOG = False
 CHECK = False
 for arg in sys.argv[1:]:
     if arg == "--check":
@@ -46,8 +51,12 @@ for arg in sys.argv[1:]:
         USE_DESKTOP = True
     elif arg == "--pkg":
         USE_PKG = True
+    elif arg == "--desktop-pkg":
+        USE_DESKTOP_PKG = True
     elif arg == "--log":
         FETCH_LOG = True
+    elif arg == "--desktop-log":
+        FETCH_DESKTOP_LOG = True
     else:
         IP = arg
 
@@ -79,7 +88,18 @@ SCREEN_APP = {
     "sha256": "ff5728e56c59bf37934e9d81b4ff647f460d34d56c87a818157091c303c4b530",
     "remote_dir": "/data/pkg",
     "remote_name": "ps4os_screen_app.pkg",
+    "title": "ps4os screen test",
     "log": "/data/ps4os-screen.log",
+}
+
+DESKTOP_APP = {
+    "name": "ps4os_desktop_app.pkg",
+    "url": BASE + "ps4os_desktop_app.pkg",
+    "sha256": "43afaaec9610feffccd8f62d10639ad9dac5baf1e4f8cd06212f910d5543a574",
+    "remote_dir": "/data/pkg",
+    "remote_name": "ps4os_desktop_app.pkg",
+    "title": "ps4os desktop test",
+    "log": "/data/ps4os-desktop.log",
 }
 
 
@@ -189,29 +209,31 @@ def ftp_read(path):
 
 
 def main():
-    if FETCH_LOG:
+    if FETCH_LOG or FETCH_DESKTOP_LOG:
+        app = DESKTOP_APP if FETCH_DESKTOP_LOG else SCREEN_APP
         try:
-            data = ftp_read(SCREEN_APP["log"])
-            print("--- app log (" + SCREEN_APP["log"] + ") ---")
+            data = ftp_read(app["log"])
+            print("--- app log (" + app["log"] + ") ---")
             print(data.decode("utf-8", "replace").strip())
             print("--- end ---")
         except Exception as e:
-            print("ERROR: cannot read " + SCREEN_APP["log"] + " via FTP (" + str(e) + ").")
-            print("Enable GoldHEN FTP server (port 2121) and run the screen app first.")
+            print("ERROR: cannot read " + app["log"] + " via FTP (" + str(e) + ").")
+            print("Enable GoldHEN FTP server (port 2121) and run the app first.")
             return 1
         return 0
 
-    if USE_PKG:
-        raw = fetch(SCREEN_APP["url"], SCREEN_APP["name"])
+    if USE_PKG or USE_DESKTOP_PKG:
+        app = DESKTOP_APP if USE_DESKTOP_PKG else SCREEN_APP
+        raw = fetch(app["url"], app["name"])
         digest = hashlib.sha256(raw).hexdigest()
-        print("PKG:", SCREEN_APP["name"], len(raw), "bytes")
+        print("PKG:", app["name"], len(raw), "bytes")
         print("SHA256:", digest)
-        if digest != SCREEN_APP["sha256"]:
+        if digest != app["sha256"]:
             print("SHA256 mismatch: download is corrupted")
             return 1
         try:
-            ftp_upload(raw, SCREEN_APP["remote_dir"] + "/" + SCREEN_APP["remote_name"])
-            print("Uploaded to PS4 " + SCREEN_APP["remote_dir"] + "/" + SCREEN_APP["remote_name"] + " via FTP.")
+            ftp_upload(raw, app["remote_dir"] + "/" + app["remote_name"])
+            print("Uploaded to PS4 " + app["remote_dir"] + "/" + app["remote_name"] + " via FTP.")
         except Exception as e:
             print("FTP upload failed:", e)
             print("Enable GoldHEN FTP server (port 2121), or copy the .pkg to a USB drive.")
@@ -220,8 +242,8 @@ def main():
         print("Now on the PS4:")
         print("  1. Open GoldHEN -> Debug Settings -> Package Installer.")
         print("  2. Set Package Source to Hdd [hdd:/data/pkg/] (or All).")
-        print("  3. Open Package Installer and install ps4os_screen_app.pkg.")
-        print("  4. Launch 'ps4os screen test' from the home screen.")
+        print("  3. Open Package Installer and install " + app["remote_name"] + ".")
+        print("  4. Launch '" + app["title"] + "' from the home screen.")
         return 0
 
     if CHECK:

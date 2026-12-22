@@ -33,11 +33,15 @@ fake PKG `ps4os_screen_app.pkg` (source in `screen_app/`).
   shows no image because the home menu owns the TV).
 - `screen_app/` — **screen test application (foreground fake PKG)**: draws the
   ps4os screen into VideoOut for ~20 seconds. This is the one that shows on TV.
+- `desktop_app/` — **desktop test application (foreground fake PKG)**: draws the
+  ps4os desktop (panel, icons, windows, cursor) and stays on screen until you
+  close it.
 - `desktop_test/main.c` — desktop drawing code (payload 3).
 - `ps4os_hello.elf.gz.001..003` — prebuilt payload 1 (gzip + base64 parts).
 - `ps4os_screen.elf.gz.001..004` — prebuilt payload 2 (gzip + base64 parts).
 - `ps4os_desktop.elf.gz.001..002` — prebuilt payload 3 (gzip + base64 parts).
 - `ps4os_screen_app.pkg` — prebuilt screen test application (fake PKG).
+- `ps4os_desktop_app.pkg` — prebuilt desktop test application (fake PKG).
 - `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends
   them, uploads the PKG, or reads the app log.
 
@@ -96,6 +100,30 @@ After the run, read the app log:
 python3 send_to_ps4.py 192.168.100.10 --log
 ```
 
+## Desktop test app (fake PKG) — stays on screen
+
+`ps4os_desktop_app.pkg` (source in `desktop_app/`) draws the ps4os desktop
+(top panel, icons, windows, cursor) and **stays on the TV** until you close
+it (PS button -> Close Application). It does not exit by itself.
+
+1. Put the PKG on the PS4 with FTP:
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --desktop-pkg
+```
+
+   or copy `ps4os_desktop_app.pkg` to a USB drive.
+2. Install it in GoldHEN -> Debug Settings -> Package Installer (same as the
+   screen app; the app shows as **ps4os desktop test**).
+3. Launch **ps4os desktop test** from the home screen.
+4. To close it: press PS -> Close Application.
+
+Read its log:
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --desktop-log
+```
+
 ## Get the prebuilt payloads manually
 
 ```bash
@@ -150,6 +178,7 @@ make -C ps4/screen_test       # -> ps4/ps4os_screen.elf
 ```bash
 export OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
 make -C ps4/screen_app        # -> ps4/screen_app/IV0000-PSOS00001_00-PSOSSCREEN000000.pkg
+make -C ps4/desktop_app       # -> ps4/desktop_app/IV0000-PSOD00001_00-PSODDESKTOP00000.pkg
 ```
 
 Note: `TITLE_ID` must be 4 uppercase letters followed by 5 digits
