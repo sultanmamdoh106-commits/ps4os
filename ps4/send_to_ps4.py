@@ -19,8 +19,11 @@ Usage:
                                                         # and upload it to /data/pkg via FTP
   python3 send_to_ps4.py 192.168.100.10 --desktop-pkg   # download the desktop app fake PKG
                                                         # and upload it to /data/pkg via FTP
+  python3 send_to_ps4.py 192.168.100.10 --system-pkg    # download the full ps4os system PKG
+                                                        # and upload it to /data/pkg via FTP
   python3 send_to_ps4.py 192.168.100.10 --log           # read /data/ps4os-screen.log via FTP
   python3 send_to_ps4.py 192.168.100.10 --desktop-log   # read /data/ps4os-desktop.log via FTP
+  python3 send_to_ps4.py 192.168.100.10 --system-log    # read /data/ps4os.log via FTP
 """
 
 import base64
@@ -37,8 +40,10 @@ USE_SCREEN = False
 USE_DESKTOP = False
 USE_PKG = False
 USE_DESKTOP_PKG = False
+USE_SYSTEM_PKG = False
 FETCH_LOG = False
 FETCH_DESKTOP_LOG = False
+FETCH_SYSTEM_LOG = False
 CHECK = False
 for arg in sys.argv[1:]:
     if arg == "--check":
@@ -53,10 +58,14 @@ for arg in sys.argv[1:]:
         USE_PKG = True
     elif arg == "--desktop-pkg":
         USE_DESKTOP_PKG = True
+    elif arg == "--system-pkg":
+        USE_SYSTEM_PKG = True
     elif arg == "--log":
         FETCH_LOG = True
     elif arg == "--desktop-log":
         FETCH_DESKTOP_LOG = True
+    elif arg == "--system-log":
+        FETCH_SYSTEM_LOG = True
     else:
         IP = arg
 
@@ -100,6 +109,16 @@ DESKTOP_APP = {
     "remote_name": "ps4os_desktop_app.pkg",
     "title": "ps4os desktop test",
     "log": "/data/ps4os-desktop.log",
+}
+
+SYSTEM_APP = {
+    "name": "ps4os_system.pkg",
+    "url": BASE + "ps4os_system.pkg",
+    "sha256": "d7937f4d3c113937cb54cf1f3fd9c5b3d32db0a9ded39f0d8f922458e3de0cac",
+    "remote_dir": "/data/pkg",
+    "remote_name": "ps4os_system.pkg",
+    "title": "ps4os",
+    "log": "/data/ps4os.log",
 }
 
 
@@ -209,8 +228,13 @@ def ftp_read(path):
 
 
 def main():
-    if FETCH_LOG or FETCH_DESKTOP_LOG:
-        app = DESKTOP_APP if FETCH_DESKTOP_LOG else SCREEN_APP
+    if FETCH_LOG or FETCH_DESKTOP_LOG or FETCH_SYSTEM_LOG:
+        if FETCH_SYSTEM_LOG:
+            app = SYSTEM_APP
+        elif FETCH_DESKTOP_LOG:
+            app = DESKTOP_APP
+        else:
+            app = SCREEN_APP
         try:
             data = ftp_read(app["log"])
             print("--- app log (" + app["log"] + ") ---")
@@ -222,8 +246,13 @@ def main():
             return 1
         return 0
 
-    if USE_PKG or USE_DESKTOP_PKG:
-        app = DESKTOP_APP if USE_DESKTOP_PKG else SCREEN_APP
+    if USE_PKG or USE_DESKTOP_PKG or USE_SYSTEM_PKG:
+        if USE_SYSTEM_PKG:
+            app = SYSTEM_APP
+        elif USE_DESKTOP_PKG:
+            app = DESKTOP_APP
+        else:
+            app = SCREEN_APP
         raw = fetch(app["url"], app["name"])
         digest = hashlib.sha256(raw).hexdigest()
         print("PKG:", app["name"], len(raw), "bytes")
@@ -244,6 +273,14 @@ def main():
         print("  2. Set Package Source to Hdd [hdd:/data/pkg/] (or All).")
         print("  3. Open Package Installer and install " + app["remote_name"] + ".")
         print("  4. Launch '" + app["title"] + "' from the home screen.")
+        if app is SYSTEM_APP:
+            print()
+            print("ps4os controls (DualShock 4):")
+            print("  left stick / d-pad : move the pointer")
+            print("  X                  : click (icon, window, file, setting)")
+            print("  O                  : close the window under the pointer")
+            print("  Triangle           : open the on-screen keyboard (Terminal)")
+            print("  on keyboard        : d-pad / stick move, X type, O close")
         return 0
 
     if CHECK:

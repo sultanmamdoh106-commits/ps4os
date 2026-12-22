@@ -33,14 +33,16 @@ fake PKG `ps4os_screen_app.pkg` (source in `screen_app/`).
   shows no image because the home menu owns the TV).
 - `screen_app/` — **screen test application (foreground fake PKG)**: draws the
   ps4os screen into VideoOut for ~20 seconds. This is the one that shows on TV.
-- `desktop_app/` — **desktop test application (foreground fake PKG)**: draws the
-  ps4os desktop (panel, icons, windows, cursor) and stays on screen until you
-  close it.
+- `system_app/` — **ps4os system application (foreground fake PKG)**: the full
+  system: boot, desktop, terminal with on-screen keyboard, ramfs, files, tasks,
+  settings, about. Title ID `PSYS00001`, package `ps4os_system.pkg`.
+- `desktop_app/` — desktop test application (foreground fake PKG, old version).
 - `desktop_test/main.c` — desktop drawing code (payload 3).
 - `ps4os_hello.elf.gz.001..003` — prebuilt payload 1 (gzip + base64 parts).
 - `ps4os_screen.elf.gz.001..004` — prebuilt payload 2 (gzip + base64 parts).
 - `ps4os_desktop.elf.gz.001..002` — prebuilt payload 3 (gzip + base64 parts).
 - `ps4os_screen_app.pkg` — prebuilt screen test application (fake PKG).
+- `ps4os_system.pkg` — prebuilt **ps4os system application** (fake PKG).
 - `ps4os_desktop_app.pkg` — prebuilt desktop test application (fake PKG).
 - `send_to_ps4.py` — ready script: downloads the parts, checks the ELF, sends
   them, uploads the PKG, or reads the app log.
@@ -98,6 +100,45 @@ After the run, read the app log:
 
 ```bash
 python3 send_to_ps4.py 192.168.100.10 --log
+```
+
+## ps4os system app (fake PKG) — the full system
+
+`ps4os_system.pkg` (source in `system_app/`) is the complete ps4os system in
+one app. It boots to a desktop and stays on the TV until you close it
+(PS button -> Close Application). It does not exit by itself.
+
+What is inside:
+- Boot screen: ps4os logo, boot log, progress bar.
+- Desktop: top panel (real clock HH:MM and FPS counter), 5 icons, status bar.
+- Terminal: interactive shell with an in-RAM filesystem. Press Triangle
+  (or click the Terminal) to open the on-screen keyboard: d-pad/stick moves,
+  X types, O closes the keyboard, OK runs the command, SHIFT gives capitals.
+  Commands: help clear echo date uptime info uname mem ticks version
+  tasks spawn <name> kill <id> ls [path] cd <dir> pwd mkdir <dir>
+  touch <file> write <file> <text> cat <file> rm <name>.
+- Files: browse the filesystem; click a folder to enter it, click a file to
+  read it, click ".." to go up.
+- Tasks: live task list (desktop, terminal, files, workers), switches,
+  uptime, FPS.
+- Settings: cursor speed (slow/normal/fast), clock offset UTC+/-N,
+  FPS display on/off. Click a line to change it.
+- About: version and console information.
+
+Install (same steps as the other fake PKGs):
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --system-pkg
+```
+
+or copy `ps4os_system.pkg` to a USB drive. Then GoldHEN -> Debug Settings ->
+Package Installer -> install `ps4os_system.pkg` -> launch **ps4os** from the
+home screen.
+
+Read its log (if it fails, the log shows how far it got):
+
+```bash
+python3 send_to_ps4.py 192.168.100.10 --system-log
 ```
 
 ## Desktop test app (fake PKG) — stays on screen
