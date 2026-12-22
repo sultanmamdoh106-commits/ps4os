@@ -149,8 +149,13 @@ make -C ps4/screen_test       # -> ps4/ps4os_screen.elf
 
 ```bash
 export OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
-make -C ps4/screen_app        # -> ps4/screen_app/IV0000-PS4O00001_00-PS4OSSCREEN00000.pkg
+make -C ps4/screen_app        # -> ps4/screen_app/IV0000-PSOS00001_00-PSOSSCREEN000000.pkg
 ```
+
+Note: `TITLE_ID` must be 4 uppercase letters followed by 5 digits
+(`PSOS00001`). A digit in the letters part (for example `PS4O00001`) makes
+Package Installer reject the PKG with `-2137456555`
+(`SCE_BGFT_ERROR_INVALID_CONTENTID`).
 
 ## Load elfldr (once per PS4 boot)
 

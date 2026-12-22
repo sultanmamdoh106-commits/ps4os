@@ -3,8 +3,10 @@
 
 TITLE      := ps4os screen test
 VERSION    := 1.00
-TITLE_ID   := PS4O00001
-CONTENT_ID := IV0000-PS4O00001_00-PS4OSSCREEN00000
+# TITLE_ID must be 4 uppercase letters then 5 digits (a digit in the letters
+# part makes the installer fail with SCE_BGFT_ERROR_INVALID_CONTENTID).
+TITLE_ID   := PSOS00001
+CONTENT_ID := IV0000-PSOS00001_00-PSOSSCREEN000000
 
 TOOLCHAIN  := $(OO_PS4_TOOLCHAIN)
 LIBS       := -lc -lkernel -lSceVideoOut -lSceSystemService
